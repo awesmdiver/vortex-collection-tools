@@ -39,6 +39,7 @@ const { pickOpenFileAsync } = require('../lib/vortex-sync/win-dialog');
 const { buildTree } = require('../lib/archive-finder-tree');
 const { createSseSession } = require('./sse-session');
 const { createIdleCloseHandle } = require('../lib/idle-close-handle');
+const collectionIndex = require('../lib/archive-finder-collections');
 
 const scanSession = createSseSession();
 
@@ -50,8 +51,10 @@ const scanSession = createSseSession();
 // about (same reasoning as this project not exposing e.g. HTTP keep-alive timeouts).
 const DB_IDLE_CLOSE_MS = 5 * 60 * 1000;
 
-function createArchiveFinderRouter(config) {
+function createArchiveFinderRouter(config, deps = {}) {
     const router = express.Router();
+    let collectionRefreshRunning = false;
+    const refreshCollections = deps.refreshCollectionInfo || collectionIndex.refreshCollectionInfo;
     const { downloads, staging, archiveFinderDbDir } = config;
 
     // The idle-close TIMING logic itself lives in lib/idle-close-handle.js -- a small, independently
@@ -64,7 +67,7 @@ function createArchiveFinderRouter(config) {
     // while it's still true.
     const dbHandle = createIdleCloseHandle({
         idleMs: DB_IDLE_CLOSE_MS,
-        isBusy: () => scanSession.isActive(),
+        isBusy: () => scanSession.isActive() || collectionRefreshRunning,
         open: () => {
             try {
                 const db = createDb(archiveFinderDbDir, { downloads, staging });
@@ -152,7 +155,7 @@ function createArchiveFinderRouter(config) {
                 sevenZipMissing = sevenzip.isSevenZipUnavailable(e);
             }
         }
-        res.json({ ...stats, sevenZipMissing });
+        res.json({ ...stats, sevenZipMissing, collectionNote: stats.collectionInfo && stats.collectionInfo.vortexReached === false ? collectionIndex.NO_BRIDGE_NOTE : null });
     });
 
     // "Locate 7-Zip": native file picker for 7z.exe. The pick is only saved after a harmless help
@@ -183,10 +186,12 @@ function createArchiveFinderRouter(config) {
         const q = (req.query.q || '').trim();
         const mode = req.query.mode === 'archives' ? 'archives' : 'files';
         if (!q) return res.json([]);
-        if (mode === 'archives') return res.json(archiveDb.searchArchives(q));
+        const byArchive = archiveDb.getCollectionsByArchive();
+        const withCollections = (rows) => rows.map((r) => ({ ...r, collections: byArchive.get(r.archiveId) || [] }));
+        if (mode === 'archives') return res.json(withCollections(archiveDb.searchArchives(q)));
         const { archiveFinderExtensions } = appConfig.loadConfig();
         const extensions = (archiveFinderExtensions || ['.esp']).map((e) => e.toLowerCase());
-        res.json(archiveDb.search(q, extensions));
+        res.json(withCollections(archiveDb.search(q, extensions)));
     });
 
     router.get('/archive-tree', async (req, res) => {
@@ -243,14 +248,41 @@ function createArchiveFinderRouter(config) {
             if (scanSession.get() === mySession) scanSession.emit(event);
         };
         emitter.on('progress', (d) => emitIfCurrent({ type: 'progress', ...d }));
-        emitter.on('done', (d) => {
-            emitIfCurrent({ type: 'done', ...d, done: true });
+        emitter.on('done', async (d) => {
+            // Save & Rescan also refreshes the collection info (never reads an archive). A failure here
+            // never hides the scan's own result.
+            let collections = null;
+            try {
+                emitIfCurrent({ type: 'progress', phase: 'collections', current: 0, total: 0, message: 'Updating collection info…' });
+                collections = await refreshCollections({ archiveDb: getDb(), staging });
+            } catch (e) {
+                console.error(`[archive-finder] collection info refresh failed: ${e.message}`);
+            }
+            emitIfCurrent({ type: 'done', ...d, collections, done: true });
             dbHandle.touch(); // restart the idle clock from NOW, not from whenever getDb() last happened to be called mid-scan
         });
         emitter.on('error', (d) => {
             emitIfCurrent({ type: 'error', ...d, done: true, error: true });
             dbHandle.touch();
         });
+    });
+
+    // "Update collection info": refreshes only which collections list each archive. Quick: no archive is read.
+    router.post('/collections/refresh', async (req, res) => {
+        if (!requireConfigured(res)) return;
+        if (scanSession.isActive() || collectionRefreshRunning) {
+            return res.status(409).json({ error: 'A scan is already in progress' });
+        }
+        collectionRefreshRunning = true;
+        try {
+            const info = await refreshCollections({ archiveDb: getDb(), staging });
+            res.json({ ...info, collectionNote: info.vortexReached === false ? collectionIndex.NO_BRIDGE_NOTE : null });
+        } catch (e) {
+            res.status(500).json({ error: e.message });
+        } finally {
+            collectionRefreshRunning = false;
+            dbHandle.touch();
+        }
     });
 
     router.get('/failed-archives', (req, res) => {

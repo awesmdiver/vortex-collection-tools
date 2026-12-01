@@ -157,10 +157,10 @@ function mhOpenRenameModal(m) {
   };
 }
 
-// "If we delete, we delete everything" (director's own explicit call, 2026-08-25) -- a flat,
-// unconditional list of everything a delete actually removes, matching web/merge-history-routes.js's
-// own /delete route exactly: the record, the merged plugin, the whole output folder (which already
-// covers a 'backup-remove' merge's own Backup/ subfolder -- no separate bullet needed for that), and
+// "If we delete, we delete everything" (director's own explicit call, 2026-08-25) -- a flat list of
+// everything a delete removes, matching web/merge-history-routes.js's own /delete route exactly: the
+// record, the merged plugin, the other files the merge made (which covers a 'backup-remove' merge's own
+// Backup/ copies -- no separate bullet needed for that), and
 // the deployed copy in the Vortex staging folder if mergeStagingCopyDir is set up and this merge's
 // file is actually there (a harmless no-op otherwise, so the bullet is still shown -- it describes
 // what delete DOES, not a per-merge conditional).
@@ -173,10 +173,10 @@ function mhOpenDeleteModal(m) {
   const list = $g('mhDeleteConfirmModalList');
   list.innerHTML = '';
   list.append(
-    el('li', {}, 'The saved merge record and build logs'),
+    el('li', {}, 'The saved merge and its build logs'),
     el('li', {}, ['The merged plugin (', el('code', {}, m.filename), ')']),
-    el('li', {}, 'The output folder and all its contents'),
-    el('li', {}, 'The deployed files in your Vortex staging folder'),
+    el('li', {}, 'Files created by this merge in its output folder, and the folder itself if empty'),
+    el('li', {}, 'The deployed copy in your Vortex staging folder, if it still matches the merged plugin'),
   );
   modal.classList.remove('hidden');
   const cleanup = () => {

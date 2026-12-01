@@ -127,17 +127,14 @@ entry.
   this project's existing practice for 7-Zip's own License.txt below.
 - **Credit**: hakasapl, original author, regardless of how much local modification sits on top --
   same standing rule this project already applies to BSA Browser.
-- **Corresponding Source**: the fork is public, satisfying GPLv3's source-availability requirement,
-  ***provided the exact commit each shipped binary was built from is actually pushed there before
-  that release goes out*** -- flagged explicitly in this change's own handoff as a real, unresolved
-  compliance gap as of this writing (the fork's `main` was 2 commits ahead of its own public
-  `origin/main` when this entry was written), not something to assume is already true.
-- **Modifications**: this fork DOES modify the original (a shared patcher-registration refactor, a
-  `--relax-weight-validation` CLI flag, a rotating file-sink logger, and this project's own
-  `initLogger()`/CLI additions to the `PGTools` subproject specifically) -- GPLv3 Section 5's
-  "carry prominent notices stating that you modified it" requirement applies here, not just Section
-  6's object-code-conveyance requirements for an unmodified binary. Not resolved by this entry alone
-  -- flagged in the handoff for real legal-language review rather than guessed at here.
+- **Corresponding Source**: the fork is public. The engine bundled from 1.6.3 on is upstream PGPatcher 2.4.1 plus our
+  changes, built from fork commit `37ecd80`, which is on the fork's `main`. Before each release, check that the exact commit the
+  shipped binary was built from is pushed there.
+- **Modifications** (GPLv3 section 5 notice; this fork changes the original, as of 2026-11-30): a `conflicts` command with
+  JSON output (including BodySlide ShapeData fields), a read-only `checkoutput` command, extra `patch` options (`--source`,
+  `--output`, `--cfg-dir`, `--consider-allmeshes`, `--relax-weight-validation`), an option to run without writing a log file (`--no-log-file`), a shared patcher-registration setup that
+  matches the PGPatcher program, stopping when old output can't be cleared, a log file, and a build setting that keeps build
+  folders out of the binaries. The fork's own commit history records each change.
 
 ## 7-Zip
 

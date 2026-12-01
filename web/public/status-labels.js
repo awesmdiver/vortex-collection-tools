@@ -15,6 +15,7 @@ const STATUS_TEXT = {
   REBUILD: 'Will rebuild',
   REBUILD_QUEUED: 'Queued',
   SKIP_IGNORED: 'Ignored',
+  SKIP_OWN_COPY: 'Stays as it is',
   SKIP_NO_ARCHIVE: 'No archive',
   SKIP_OPTIONAL_NOT_INSTALLED: 'Optional, not installed',
   SKIP_OPEN_FOMOD: 'Open FOMOD',

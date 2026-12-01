@@ -25,7 +25,7 @@ function escHtmlUcv2(s) {
 // it, verbatim, same convention as every other real field this project displays (name, author, etc).
 // Fields of a review the server can leave out or send as null must never throw in the page (2026-10-23): every
 // list is an array from here on.
-const UCV2_REVIEW_LIST_FIELDS = ['removed', 'updated', 'added', 'unchanged', 'ignored', 'optionalMods', 'modRules', 'revisions', 'finishDetails', 'strayArchives', 'oldDownloads', 'staleArrows', 'duplicateCopies', 'checksIncomplete', 'unfinished', 'picksOnlyMods', 'olderInstalled'];
+const UCV2_REVIEW_LIST_FIELDS = ['removed', 'updated', 'added', 'unchanged', 'ignored', 'optionalMods', 'modRules', 'revisions', 'notPickedOptional', 'finishDetails', 'strayArchives', 'oldDownloads', 'staleArrows', 'duplicateCopies', 'checksIncomplete', 'unfinished', 'picksOnlyMods', 'olderInstalled', 'leftAlone', 'replacedIgnores', 'collectionSources'];
 function ucv2NormalizeReview(review) {
   if (!review || typeof review !== 'object') return review;
   for (const f of UCV2_REVIEW_LIST_FIELDS) if (!Array.isArray(review[f])) review[f] = [];
@@ -217,6 +217,7 @@ function ucv2ScreenStep(id) {
   return 0;
 }
 function ucv2GoScreen(id) {
+  if (id !== 'ucv2ScreenApplyResult') ucv2StopBeforeDeployCard(); // the light External Changes check runs only while that screen shows
   UCV2_SCREEN_IDS.forEach((s) => $ucv2(s).classList.toggle('hidden', s !== id));
   ucv2RenderStepper(ucv2ScreenStep(id));
   // Refresh only makes sense on the "Pick a collection" step -- shares the stepper's own row
@@ -277,6 +278,9 @@ const UCV2_DEPLOY_ALL_BUSY = 'Deploying…';
 const UCV2_DEPLOY_ALL_RETRY_LABEL = 'Retry Deploy';
 function ucv2DeployAllLine(n) { return `${n} collection${n === 1 ? '' : 's'} updated, not deployed yet.`; }
 let ucv2ListDeployInFlight = false;
+// The list's own last failed deploy ({ message, cycle, note }). Kept while a deploy is still waiting, so the 20 s
+// re-check does not put the plain line (and a blind Deploy button) back over a rule cycle.
+let ucv2ListDeployFailure = null;
 function ucv2ShowDeployAllBanner({ text, failed, busy }) {
   const el = $ucv2('ucv2DeployAllBanner');
   el.classList.remove('hidden');
@@ -287,19 +291,59 @@ function ucv2ShowDeployAllBanner({ text, failed, busy }) {
   btn.disabled = !!busy;
   btn.textContent = failed ? UCV2_DEPLOY_ALL_RETRY_LABEL : 'Deploy';
 }
+// While the banner shows, ask the server now and then (it asks Vortex): a deploy done in Vortex's own window clears
+// the saved flags there, and the banner goes away. Light: one list read every 20 s, banner only, never a full redraw.
+const UCV2_DEPLOY_BANNER_RECHECK_MS = 20000;
+let ucv2DeployBannerTimer = null;
+function ucv2ScheduleDeployBannerRecheck() {
+  if (ucv2DeployBannerTimer) clearTimeout(ucv2DeployBannerTimer);
+  ucv2DeployBannerTimer = setTimeout(async () => {
+    ucv2DeployBannerTimer = null;
+    if (ucv2ListDeployInFlight || document.hidden) { ucv2ScheduleDeployBannerRecheck(); return; }
+    try {
+      const data = await ucv2Api('GET', '/api/update-collection-v2/collections');
+      if (!ucv2ListDeployInFlight && ucv2CollectionsAnswerKind(data) === 'list' && Array.isArray(ucv2Collections)) {
+        const pending = new Map(data.collections.map((c) => [c.modId, !!c.deployPending]));
+        ucv2Collections = ucv2Collections.map((c) => (pending.has(c.modId) ? { ...c, deployPending: pending.get(c.modId) } : c));
+      }
+    } catch { /* keep the banner as it is */ }
+    ucv2RenderDeployAllBanner();
+  }, UCV2_DEPLOY_BANNER_RECHECK_MS);
+}
 function ucv2RenderDeployAllBanner() {
   if (ucv2ListDeployInFlight) return; // the running deploy owns the banner
   const n = (Array.isArray(ucv2Collections) ? ucv2Collections : []).filter((c) => c.deployPending).length;
-  if (n === 0) { $ucv2('ucv2DeployAllBanner').classList.add('hidden'); return; }
-  ucv2ShowDeployAllBanner({ text: ucv2DeployAllLine(n) });
+  if (n === 0) {
+    if (Array.isArray(ucv2Collections) && ucv2Collections.length > 0) ucv2ListDeployFailure = null; // deployed, here or in Vortex
+    $ucv2('ucv2DeployAllBanner').classList.add('hidden');
+    if (ucv2DeployBannerTimer) { clearTimeout(ucv2DeployBannerTimer); ucv2DeployBannerTimer = null; }
+    return;
+  }
+  const f = ucv2ListDeployFailure;
+  ucv2ShowDeployAllBanner(f ? { text: `⚠️ ${f.message}${f.note ? ` ${f.note}` : ''}`, failed: true } : { text: ucv2DeployAllLine(n) });
+  ucv2ScheduleDeployBannerRecheck();
 }
 async function ucv2DeployFromList() {
   if (ucv2ListDeployInFlight) return;
   ucv2ListDeployInFlight = true;
-  const fail = (message) => {
+  const fail = (message, cycle) => {
     ucv2ListDeployInFlight = false;
-    ucv2ShowDeployAllBanner({ text: `⚠️ ${message || "Vortex didn't confirm the deploy completed."}`, failed: true });
+    ucv2ListDeployFailure = { message: message || "Vortex didn't confirm the deploy completed.", cycle: !!cycle, note: '' };
+    ucv2RenderDeployAllBanner();
   };
+  if (ucv2ListDeployFailure && ucv2ListDeployFailure.cycle) {
+    // Retry after a rule cycle: look first (read only), deploy only when the cycle is gone.
+    ucv2ShowDeployAllBanner({ text: UCV2_CYCLE_CHECK_BUSY_LABEL, failed: true, busy: true });
+    const check = await ucv2CheckForCycle(ucv2CycleCheckDeps());
+    // Not on the list any more: nothing is deployed.
+    if (check.state !== 'clear' || $ucv2('ucv2DeployAllBanner').getClientRects().length === 0) {
+      ucv2ListDeployInFlight = false;
+      if (ucv2ListDeployFailure) ucv2ListDeployFailure.note = check.state === 'unknown' ? UCV2_COULDNT_CHECK_TEXT : '';
+      ucv2RenderDeployAllBanner();
+      ucv2ReportCycleCheckError(check.error, () => ucv2DeployFromList());
+      return;
+    }
+  }
   ucv2ShowDeployAllBanner({ text: UCV2_DEPLOY_ALL_BUSY, busy: true });
   await startDeploy('/api/deploy', ucv2Api, {
     onError: (e) => fail(e && e.message),
@@ -307,10 +351,12 @@ async function ucv2DeployFromList() {
       if (progress && progress.text) ucv2ShowDeployAllBanner({ text: `${UCV2_DEPLOY_ALL_BUSY} ${progress.text}`, busy: true });
     },
     onDone: async (progress) => {
-      if (progress.error) { fail(themedCycleMessage(progress.error, progress.code, 'deploy-blocked-by-cycles')); return; }
+      if (progress.error) { fail(themedCycleMessage(progress.error, progress.code, 'deploy-blocked-by-cycles'), progress.code === 'deploy-blocked-by-cycles'); return; }
       try { await ucv2Api('POST', '/api/update-collection-v2/deploy-done', {}); } catch { /* the next load shows what is saved */ }
       ucv2Collections = (ucv2Collections || []).map((c) => ({ ...c, deployPending: false }));
       ucv2ListDeployInFlight = false;
+      ucv2ListDeployFailure = null;
+      ucv2CycleBlockedMessage = null;
       ucv2RenderCollections();
     },
   });
@@ -620,7 +666,9 @@ const UCV2_STILL_OPEN_HELP = 'The last update did not finish these. Check the wh
 async function ucv2StartContinue(modId) {
   if (ucv2ActiveReviewModId !== null) return;
   ucv2ActiveReviewModId = modId;
+  ucv2ResetRuleCheck();
   ucv2OptionalFlowActive = false;
+  ucv2CycleBlockedMessage = null;
   ucv2KeepRemovedModIds = new Set();
   ucv2UpdateReviewLockUI();
   ucv2HideCriticalError();
@@ -719,6 +767,7 @@ function ucv2RenderContinueGroups(r) {
     picksStatus: '',
     arrows: [...(r.staleArrows || [])],
     older: [...(r.olderInstalled || [])],
+    leftAlone: [...(r.leftAlone || [])],
     arrowStatus: '',
     fileErrors: new Map(), // downloadId -> "Couldn't delete <file>: it is in use."
     oldStatus: '',
@@ -729,6 +778,33 @@ function ucv2RenderContinueGroups(r) {
     linkStatus: '',
   };
   ucv2DrawContinueGroups();
+}
+
+// The first line of the own-copy clean-up message (replacedIgnoreNotSavedMessage on the server): it is that row's
+// heading, in place of the usual label.
+const UCV2_CLEANUP_HEADING = 'Clean-up not confirmed';
+const ucv2IsCleanupMessage = (message) => String(message || '').startsWith(`${UCV2_CLEANUP_HEADING}\n`);
+// Where such a message is one plain line, the heading ends like a sentence.
+function ucv2PlainLine(message) {
+  return ucv2IsCleanupMessage(message) ? message.replace('\n', '. ') : message;
+}
+
+// The player's own copies the update leaves as they are (lib/ucv2-own-copy.js): the provably newer ones, and the ones
+// it cannot be sure about. Nothing to press, and not warnings. Words approved 2026-11-28, design/mockup-own-copy-words.html.
+function ucv2LeftAloneHtml(list) {
+  const rows = (items) => items.map((l) => `<li>${escHtmlUcv2(l.name)} <span class="muted">— Installed: ${escHtmlUcv2(l.installedVersion || 'unknown')} · In collection: ${escHtmlUcv2(l.listedVersion || 'unknown')}</span></li>`);
+  // one / many: [heading, line under it]; the many heading follows the number.
+  const group = (key, items, one, many) => {
+    if (items.length === 0) return '';
+    const [heading, line] = items.length === 1 ? one : [`${items.length} ${many[0]}`, many[1]];
+    return `<div class="ucv2-continue-group"><p><strong>${heading}</strong></p><p class="muted">${line}</p>${ucv2LimitedListHtml(key, rows(items))}</div>`;
+  };
+  return group('leftNewer', list.filter((l) => l.reason === 'newer-copy'),
+    ['1 installed mod is newer', 'Your copy is newer than the version in this collection. It stays as it is.'],
+    ['installed mods are newer', 'Your copies are newer than the versions in this collection. They stay as they are.'])
+    + group('leftUnsure', list.filter((l) => l.reason !== 'newer-copy'),
+      ["1 installed mod can't be compared", "The tool can't tell for sure how your copy compares with the version in this collection. Your copy stays as it is. Nothing is installed for it."],
+      ["installed mods can't be compared", "The tool can't tell for sure how your copies compare with the versions in this collection. Your copies stay as they are. Nothing is installed for them."]);
 }
 
 function ucv2DrawContinueGroups() {
@@ -750,7 +826,7 @@ function ucv2DrawContinueGroups() {
   }
   if (st.unfinished.length > 0) {
     html += `<div class="ucv2-continue-group"><h3>Still open (${st.unfinished.length})</h3><p class="muted">${escHtmlUcv2(UCV2_STILL_OPEN_HELP)}</p>`
-      + ucv2LimitedListHtml('unfinished', st.unfinished.map((o) => `<li>${escHtmlUcv2(o.name)}${o.error ? ` <span class="muted">— ${escHtmlUcv2(o.error)}</span>` : ''}</li>`))
+      + ucv2LimitedListHtml('unfinished', st.unfinished.map((o) => `<li>${escHtmlUcv2(o.name)}${o.error ? ` <span class="muted">— ${escHtmlUcv2(ucv2PlainLine(o.error))}</span>` : ''}</li>`))
       + '<button class="btn btn--primary btn--small" id="ucv2CheckWholeBtn">Check the whole collection</button></div>';
   }
   if (st.picksOnly.length > 0) {
@@ -763,6 +839,7 @@ function ucv2DrawContinueGroups() {
       + ucv2LimitedListHtml('older', st.older.map((o) => `<li>${escHtmlUcv2(o.name)} ${escHtmlUcv2(o.installedVersion ?? '')} → ${escHtmlUcv2(o.listedVersion ?? '')}</li>`))
       + '<button class="btn btn--primary btn--small" id="ucv2UpdateOlderBtn">Update them</button></div>';
   }
+  html += ucv2LeftAloneHtml(st.leftAlone || []);
   if (st.arrows.length > 0) {
     html += `<div class="ucv2-continue-group"><h3>Clear the update arrow (${st.arrows.length})</h3><p class="muted">${escHtmlUcv2(UCV2_CLEAR_ARROW_HELP)}</p>`
       + ucv2LimitedListHtml('arrows', st.arrows.map((s) => `<li>${escHtmlUcv2(s.name)} ${escHtmlUcv2(s.version ?? '')}</li>`))
@@ -1112,7 +1189,7 @@ async function ucv2PickRevision(revisionNumber, screenId) {
     if (screenId === 'ucv2ScreenRemoved') ucv2RenderRemovedScreen(false); else ucv2RenderReviewScreen();
   } finally {
     ucv2HideReviewActivity();
-    $ucv2('ucv2ApplyUpdateBtn').disabled = false;
+    $ucv2('ucv2ApplyUpdateBtn').disabled = !!(ucv2CurrentReview && ucv2CurrentReview.ignoreCheckFailed);
     $ucv2('ucv2RemovedContinueBtn').disabled = false;
   }
 }
@@ -1174,8 +1251,11 @@ function ucv2ShowReviewLoadingSkeleton(modId) {
 // banners and counts. Nothing is shown as actionable until the new scan has finished.
 function ucv2ClearScanResults() {
   ucv2ContinueState = null;
+  ucv2ClearPreflight();
   const groups = $ucv2('ucv2ReviewContinueGroups');
   if (groups) groups.innerHTML = '';
+  const rules = $ucv2('ucv2ReviewRuleTidy');
+  if (rules) rules.innerHTML = '';
   const note = $ucv2('ucv2ReviewRenameNote');
   if (note) { note.textContent = ''; note.classList.add('hidden'); }
   const body = $ucv2('ucv2ReviewTableBody');
@@ -1191,8 +1271,10 @@ function ucv2ClearScanResults() {
 async function ucv2StartReview(modId) {
   if (ucv2ActiveReviewModId !== null) return; // button should already be disabled -- guard anyway
   ucv2ActiveReviewModId = modId;
+  ucv2ResetRuleCheck();
   ucv2OptionalFlowActive = false;
   ucv2GapsFixedForActiveReview = false;
+  ucv2CycleBlockedMessage = null;
   ucv2KeepRemovedModIds = new Set();
   ucv2DeleteArchives = true;
   $ucv2('ucv2DeleteArchivesCheckbox').checked = true;
@@ -1274,6 +1356,7 @@ function ucv2CancelReview() {
   // Leaving the review: the server forgets the review it kept for this collection.
   if (ucv2ActiveReviewModId) ucv2ReleaseReview(ucv2ActiveReviewModId);
   ucv2ActiveReviewModId = null;
+  ucv2ResetRuleCheck();
   ucv2CurrentReview = null;
   ucv2OptionalFlowActive = false;
   ucv2IgnoredDependencyBreakKeys = new Set();
@@ -1316,7 +1399,7 @@ const UCV2_VORTEX_SLOW_AFTER_MS = 10000;
 // probe() -> { state: 'ok' | 'refused' | 'timeout' | 'other' } (one try of up to 10 s). Resolves to
 // { state, waitedMs, attempts }: 'ok' as soon as one answers, 'refused'/'other' at once (Vortex is closed or the Bridge is
 // not there: waiting will not help), 'timeout' only after the whole wait.
-async function ucv2WaitForVortex({ probe, sleep, now, totalMs = UCV2_VORTEX_WAIT_TOTAL_MS, onWaiting, onSlow }) {
+async function ucv2WaitForVortex({ probe, sleep, now, totalMs = UCV2_VORTEX_WAIT_TOTAL_MS, onWaiting, onSlow, keepWaitingOnRefused = false }) {
   const started = now();
   let attempts = 0;
   let slowShown = false;
@@ -1325,7 +1408,8 @@ async function ucv2WaitForVortex({ probe, sleep, now, totalMs = UCV2_VORTEX_WAIT
     const answer = await probe();
     const waitedMs = now() - started;
     if (waitedMs > UCV2_VORTEX_SLOW_AFTER_MS && !slowShown) { slowShown = true; if (onSlow) onSlow(waitedMs); }
-    if (answer.state === 'ok' || answer.state === 'refused' || answer.state === 'other') return { state: answer.state, waitedMs, attempts };
+    // Just started Vortex: a refused connection only means it is still opening, so keep waiting.
+    if (answer.state === 'ok' || (answer.state === 'refused' && !keepWaitingOnRefused) || answer.state === 'other') return { state: answer.state, waitedMs, attempts };
     if (waitedMs >= totalMs) return { state: 'timeout', waitedMs, attempts };
     if (attempts === 1 && onWaiting) onWaiting();
     await sleep(1000 + Math.floor(Math.random() * 1000));
@@ -1340,16 +1424,19 @@ function ucv2SetSlowVortexLine(show) {
 }
 
 // Called when Update Collection is opened. The tile already switched to this page; this is where the waiting happens.
-async function ucv2EnterAfterVortexCheck() {
+// `justStarted` is true when the player just chose Start Vortex: a refused connection then means "still opening".
+async function ucv2EnterAfterVortexCheck(justStarted) {
+  justStarted = justStarted === true; // the busy message's Try again passes nothing
   ucv2HideCriticalError();
   ucv2SetSlowVortexLine(false);
-  ucv2ShowLoading(UCV2_CHECKING_VORTEX);
+  ucv2ShowLoading(justStarted ? UCV2_WAITING_VORTEX : UCV2_CHECKING_VORTEX);
   const result = await ucv2WaitForVortex({
     probe: () => ucv2Api('GET', '/api/update-collection-v2-bridge-probe').catch(() => ({ state: 'timeout' })),
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
     onWaiting: () => ucv2ShowLoading(UCV2_WAITING_VORTEX),
     onSlow: () => ucv2SetSlowVortexLine(true),
+    keepWaitingOnRefused: justStarted,
   });
   if (result.state === 'ok') {
     ucv2SetSlowVortexLine(result.waitedMs > UCV2_VORTEX_SLOW_AFTER_MS);
@@ -1360,15 +1447,67 @@ async function ucv2EnterAfterVortexCheck() {
   if (result.state === 'timeout') {
     ucv2Api('POST', '/api/update-collection-v2-bridge-probe/gave-up', { waitedMs: result.waitedMs, attempts: result.attempts }).catch(() => {}); // one log line on the server
     // Waited the whole time: the existing "Vortex is busy" message with its Try again button.
-    window.showVortexRunningModal(ucv2EnterAfterVortexCheck, { title: '⚠️ Vortex is currently busy', body: UCV2_VORTEX_BUSY_BODY });
+    window.showVortexRunningModal(() => ucv2EnterAfterVortexCheck(false), { title: '⚠️ Vortex is currently busy', body: UCV2_VORTEX_BUSY_BODY });
     return;
   }
-  // Vortex is closed or the Bridge is not installed: nothing to wait for. Classic needs no Bridge (as the tile used to decide).
+  // 'refused' / 'other': nothing is listening. Never go to Classic silently: ask the player.
   ucv2SetSlowVortexLine(false);
-  if (window.navigateToArea) window.navigateToArea('sync');
+  await ucv2AskAboutClosedVortex();
+}
+
+const UCV2_CLOSED_TITLE = "Vortex isn't open";
+const UCV2_CLOSED_BODY = 'Update Collection works best with Vortex open. Want me to start it?';
+const UCV2_NO_HELPER_BODY = "Vortex is open, but Vortex Bridge isn't installed. Use Classic, or install Vortex Bridge first.";
+const UCV2_CHOOSE_VORTEX = 'Choose Vortex...';
+
+function ucv2GoClassic() { if (window.navigateToArea) window.navigateToArea('sync'); }
+
+// Probe states: ok (answers), timeout (busy), refused (nothing listening), other (answered, but not our helper / wrong game).
+// "Vortex closed" and "Vortex open without the helper" both come back refused, so the Vortex process itself is asked.
+async function ucv2AskAboutClosedVortex() {
+  let status = null;
+  try { status = await ucv2Api('GET', '/api/update-collection-v2-vortex-status'); } catch { /* treat as closed */ }
+  if (status && status.running) {
+    window.showVortexClosedModal({
+      title: UCV2_CLOSED_TITLE_OPEN_NO_HELPER, body: UCV2_NO_HELPER_BODY, primaryLabel: null,
+      onClassic: ucv2GoClassic,
+      helpLabel: 'How to install Vortex Bridge', onHelp: () => { if (window.navigateToArea) window.navigateToArea('settings'); },
+    });
+    return;
+  }
+  window.showVortexClosedModal({
+    title: UCV2_CLOSED_TITLE, body: UCV2_CLOSED_BODY, primaryLabel: 'Start Vortex',
+    onPrimary: () => ucv2StartVortex(false), onClassic: ucv2GoClassic,
+  });
+}
+const UCV2_CLOSED_TITLE_OPEN_NO_HELPER = "Vortex Bridge isn't installed";
+
+// Starts Vortex (asking for Vortex.exe with a picker when it cannot be found), then waits for it like any slow Vortex.
+async function ucv2StartVortex(pick) {
+  ucv2ShowLoading(UCV2_WAITING_VORTEX);
+  let r;
+  try { r = await ucv2Api('POST', '/api/update-collection-v2-start-vortex', pick ? { pick: true } : {}); } catch { r = { ok: false, reason: 'spawn-failed' }; }
+  if (r.ok || r.reason === 'already-running') {
+    // Already running means someone else opened it a moment ago: just wait for it, never stop or restart it.
+    await ucv2EnterAfterVortexCheck(true);
+    return;
+  }
+  $ucv2('ucv2Loading').classList.add('hidden');
+  if (r.reason === 'cancelled') { await ucv2AskAboutClosedVortex(); return; }
+  const needsPath = r.reason === 'needs-path' || r.reason === 'bad-file';
+  window.showVortexClosedModal({
+    title: UCV2_CLOSED_TITLE,
+    body: r.reason === 'bad-file' ? "That file isn't `Vortex.exe`. Pick `Vortex.exe` from your Vortex folder." : (needsPath ? "I couldn't find Vortex on this PC. Show me where `Vortex.exe` is." : "Vortex wouldn't start. Try opening it yourself, or use Classic."),
+    primaryLabel: needsPath ? UCV2_CHOOSE_VORTEX : 'Try again',
+    onPrimary: () => (needsPath ? ucv2StartVortex(true) : ucv2StartVortex(false)),
+    onClassic: ucv2GoClassic,
+  });
 }
 
 function ucv2ResetOnEntry() {
+  // An apply in progress stays on screen: nothing is reset, and Vortex is not asked anything.
+  if (ucv2RestorePending) { ucv2RestorePending.then((running) => { if (!running) ucv2ResetOnEntry(); }); return; }
+  if (ucv2ApplyEventSource) return;
   ucv2KeepInstalledModIds = new Set();
   ucv2KeepRemovedModIds = new Set();
   ucv2DeleteArchives = true;
@@ -1409,7 +1548,7 @@ $ucv2('ucv2ApplyResultBackBtn').addEventListener('click', ucv2CancelReview);
 // stays reachable via the table's own bounded scroll box instead, see this row's own HTML comment.
 function ucv2SetApplyBtnState(disabled, text) {
   const btn = $ucv2('ucv2ApplyUpdateBtn');
-  btn.disabled = disabled;
+  btn.disabled = disabled || !!(ucv2CurrentReview && ucv2CurrentReview.ignoreCheckFailed);
   if (text !== undefined) btn.textContent = text;
 }
 function ucv2SetCancelBtnText(text) {
@@ -1462,6 +1601,7 @@ function ucv2RenderRemovedScreen(reseed = true) {
   // own Screen 2 uses (review.removed[].shared/usedBy, backend: reviewUpdate in
   // update-collection-v2-runner.js).
   const sharedCount = r.removed.filter((m) => m.shared).length;
+  $ucv2('ucv2RemovedUnverifiedWarning').classList.toggle('hidden', !(sharedCount > 0 && r.otherCollectionsUnverified));
   $ucv2('ucv2RemovedSharedWarning').classList.toggle('hidden', sharedCount === 0);
   if (sharedCount > 0) {
     $ucv2('ucv2RemovedSharedWarningTitle').textContent = `⚠️ Shared Dependencies: ${sharedCount} of these mods ${sharedCount === 1 ? 'is' : 'are'} also required by another installed collection.`;
@@ -1601,7 +1741,7 @@ $ucv2('ucv2ReviewTableBody').addEventListener('focusout', (e) => {
   if (e.target.closest('.ucv2-merged-flag')) ucv2HideMergedFlagPopover();
 });
 
-function ucv2RowHtml(status, pillClass, name, versionText, keepCellHtml, author, instructions, rowClass, modKey, mergedPluginFlag, versionTooltip, isBundled, versionNote, statusTooltip) {
+function ucv2RowHtml(status, pillClass, name, versionText, keepCellHtml, author, instructions, rowClass, modKey, mergedPluginFlag, versionTooltip, isBundled, versionNote, statusTooltip, nameNote) {
   // data-* attributes (properly HTML-escaped), not an inline onclick built from JSON.stringify --
   // real instructions text can contain a literal `"`, which breaks out of a double-quoted onclick
   // attribute early and corrupts the rest of the row's HTML (confirmed real: "Uncaught SyntaxError:
@@ -1638,7 +1778,7 @@ function ucv2RowHtml(status, pillClass, name, versionText, keepCellHtml, author,
   // data-status values. Every row gets one, including Keep/Installed (no pill selects those, but the
   // filter still needs to know what to hide when a different pill IS active).
   const statusAttr = ` data-status="${escHtmlUcv2(status.toLowerCase())}"`;
-  return `<tr${cls}${keyAttr}${statusAttr}><td>${statusPill}</td><td>${escHtmlUcv2(name)}${ucv2BundledFlagHtml(isBundled)}${ucv2MergedPluginFlagHtml(mergedPluginFlag)}</td><td>${versionCell}</td><td class="ucv2-keep-col">${keepCellHtml}</td><td>${escHtmlUcv2(author || '')}</td><td>${instrBtn}</td></tr>`;
+  return `<tr${cls}${keyAttr}${statusAttr}><td>${statusPill}</td><td>${escHtmlUcv2(name)}${ucv2BundledFlagHtml(isBundled)}${ucv2MergedPluginFlagHtml(mergedPluginFlag)}${nameNote ? `<br><span class="muted" style="font-size:12px">${escHtmlUcv2(nameNote).replace(/\n/g, '<br>')}</span>` : ''}</td><td>${versionCell}</td><td class="ucv2-keep-col">${keepCellHtml}</td><td>${escHtmlUcv2(author || '')}</td><td>${instrBtn}</td></tr>`;
 }
 
 // ---- Keep-installed-version choice (2026-08-18) -- "I already have Mod version 2.3.0 installed,
@@ -1759,17 +1899,81 @@ function ucv2SyncApplyProgressRows() {
   });
 }
 
+// The bar is never blank while work is going on (2026-11-28): a real count fills it by that count (never less
+// than a visible sliver), and a step with no real count gets the app's "mostly full" look (the Remove
+// Collection convention, DESIGN.md). fraction: 0..1, or null for no count.
+function ucv2SetApplyBar(fraction) {
+  $ucv2('ucv2ApplyProgressFill').style.width = fraction == null ? '90%' : `${Math.min(100, Math.max(2, Math.round(fraction * 100)))}%`;
+}
+
 function ucv2BumpApplyProgressBar() {
   ucv2ApplyProgressDone += 1;
-  const pct = ucv2ApplyProgressTotal > 0 ? Math.round((ucv2ApplyProgressDone / ucv2ApplyProgressTotal) * 100) : 0;
-  $ucv2('ucv2ApplyProgressFill').style.width = `${pct}%`;
+  ucv2SetApplyBar(ucv2ApplyProgressTotal > 0 ? ucv2ApplyProgressDone / ucv2ApplyProgressTotal : null);
+}
+
+// ---- "Trying Vortex again" (approved 2026-11-28, design/mockup-vortex-retry-words.html) ----
+// Drawn only from the server's bridge-retry frames on the progress stream (lib/bridge-retry-watch.js); the page asks
+// Vortex nothing. "Last answer" is counted up here from the time the server sent.
+const UCV2_RETRY_WAITING = (n) => `Vortex hasn't answered yet. Waiting to try again (try ${n}).`;
+const UCV2_RETRY_ASKING = (n) => `Asking Vortex again (try ${n})…`;
+const UCV2_RETRY_LAST = (ago) => `Last answer from Vortex: ${ago} ago. This is normal with large collections. Keep this page and Vortex open.`;
+const UCV2_RETRY_GAVE_UP = "Vortex didn't answer for a step. The update is continuing. The result will show if anything needs another try.";
+let ucv2Retry = null; // the frame being shown
+let ucv2RetryClock = null;
+
+function ucv2AgoText(ms) {
+  const seconds = Math.max(1, Math.floor(ms / 1000));
+  const [n, unit] = seconds < 60 ? [seconds, 'second'] : [Math.floor(seconds / 60), 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+}
+
+// The line is always on the screen, empty or not, so the table below never moves. Hidden copies of the longest texts
+// share its space (styles.css), so it is as tall as the longest one needs at the window's width.
+function ucv2ReserveVortexRetryLine() {
+  [[UCV2_RETRY_WAITING(999), UCV2_RETRY_LAST('999 seconds')], [UCV2_RETRY_GAVE_UP]].forEach((texts) => {
+    const row = document.createElement('div');
+    row.className = 'ucv2-retry-row ucv2-retry-sizer';
+    row.setAttribute('aria-hidden', 'true');
+    texts.forEach((text, i) => {
+      const span = document.createElement('span');
+      if (i) span.className = 'ucv2-retry-small';
+      span.textContent = text;
+      row.appendChild(span);
+    });
+    $ucv2('ucv2ApplyBusyLine').appendChild(row);
+  });
+}
+ucv2ReserveVortexRetryLine();
+
+function ucv2DrawVortexRetry() {
+  const f = ucv2Retry;
+  let main = '';
+  if (f) main = f.state === 'gave-up' ? UCV2_RETRY_GAVE_UP : (f.state === 'asking' ? UCV2_RETRY_ASKING : UCV2_RETRY_WAITING)(f.try);
+  $ucv2('ucv2RetryMain').textContent = main;
+  // No answer yet in this run: nothing honest to say about the last one.
+  const small = f && f.state !== 'gave-up' && f.lastAnswerAt ? UCV2_RETRY_LAST(ucv2AgoText(Date.now() - f.lastAnswerAt)) : '';
+  $ucv2('ucv2RetrySmall').textContent = small;
+  $ucv2('ucv2RetrySmall').classList.toggle('hidden', !small);
+  if (small && !ucv2RetryClock) ucv2RetryClock = setInterval(ucv2DrawVortexRetry, 1000);
+  if (!small && ucv2RetryClock) { clearInterval(ucv2RetryClock); ucv2RetryClock = null; }
+}
+
+function ucv2ShowVortexRetry(frame) {
+  if (frame.state === 'waiting' || frame.state === 'asking' || frame.state === 'gave-up') ucv2Retry = frame;
+  else if (ucv2Retry && ucv2Retry.state !== 'gave-up') ucv2Retry = null; // answered or idle
+  ucv2DrawVortexRetry();
+}
+
+function ucv2ClearVortexRetry() {
+  ucv2Retry = null;
+  ucv2DrawVortexRetry();
 }
 
 // key/title: key is one of update-collection-v2-apply-pills.js's own UCV2_APPLY_PILL_STYLES keys
 // ('removing'/'downloading'/'installing'/'enabled'/'failed'/'skipped'); title is an optional real
 // failure message shown as a hover tooltip (same "no dedicated Detail column" reasoning the old
 // in-place mechanism already used -- most rows never show one at all).
-function ucv2UpdateApplyProgressRow(index, key, label, title) {
+function ucv2UpdateApplyProgressRow(index, key, label, title, quiet) {
   const row = ucv2ApplyProgressRowEls[index];
   if (!row || !row.isConnected) return;
   const cell = row.children[0];
@@ -1779,24 +1983,13 @@ function ucv2UpdateApplyProgressRow(index, key, label, title) {
   // every scrollable ancestor including the window itself, which is what caused the whole page to
   // bounce there; this only ever scrolls this screen's own table wrap's inner scroll position.
   const wrap = $ucv2('ucv2ApplyProgressTableWrap');
-  if (wrap) {
+  if (wrap && !quiet) {
     const rowRect = row.getBoundingClientRect();
     const wrapRect = wrap.getBoundingClientRect();
     const offsetWithinWrap = (rowRect.top - wrapRect.top) + wrap.scrollTop;
     const target = offsetWithinWrap - (wrap.clientHeight / 2) + (row.clientHeight / 2);
     wrap.scrollTo({ top: target, behavior: 'smooth' });
   }
-}
-
-// A Remove row fades and vanishes once its removal genuinely completes (see .apply-row--leaving in
-// styles.css) rather than lingering with an "Enabled" pill that doesn't really apply to a removal --
-// matches the mockup's own real behavior exactly. A FAILED remove stays visible with a real pill
-// instead (never called for ok:false), so a real problem is never silently hidden.
-function ucv2RemoveApplyProgressRow(index) {
-  const row = ucv2ApplyProgressRowEls[index];
-  if (!row || !row.isConnected) return;
-  row.classList.add('apply-row--leaving');
-  setTimeout(() => row.remove(), 500);
 }
 
 // Actively-worked-on rows float to the top of the table (2026-08-30, director's own real catch: on a
@@ -1817,9 +2010,19 @@ function ucv2MoveApplyProgressRowToTop(index) {
 // real "Community Shaders - Cloud Shadows" removal row). Split per kind instead; nothing else about
 // the pill changes (same grey 'pending' visual state) -- only the text.
 const UCV2_PENDING_LABEL_BY_KIND = { remove: 'Removal pending', update: 'Update pending' };
-function ucv2ApplyProgressRowHtml(modKey, name, versionText, kind, index) {
+// A file the revision lists more than once is one row (the server installs it once). The count is muted; different install
+// choices add one amber line (the last entry is used).
+function ucv2RepeatNoteHtml(repeat) {
+  if (!repeat || !(repeat.count > 1)) return '';
+  const muted = `<br><span class="muted" style="font-size:12px">Listed ${repeat.count} times, installed once</span>`;
+  const warn = repeat.choicesDiffer
+    ? `<br><span style="font-size:12px;color:var(--warning)">⚠️ Listed ${repeat.count} times with different choices; the last one is used.</span>`
+    : '';
+  return muted + warn;
+}
+function ucv2ApplyProgressRowHtml(modKey, name, versionText, kind, index, repeat) {
   const label = UCV2_PENDING_LABEL_BY_KIND[kind] || 'Download pending';
-  return `<tr data-ucv2-apply-row-index="${index}" data-ucv2-apply-mod-key="${escHtmlUcv2(modKey)}"><td class="ucv2-apply-status-col">${ucv2ApplyPillHtml('pending', label)}</td><td>${escHtmlUcv2(name)}</td><td>${escHtmlUcv2(versionText)}</td></tr>`;
+  return `<tr data-ucv2-apply-row-index="${index}" data-ucv2-apply-mod-key="${escHtmlUcv2(modKey)}"><td class="ucv2-apply-status-col">${ucv2ApplyPillHtml('pending', label)}</td><td>${escHtmlUcv2(name)}${ucv2RepeatNoteHtml(repeat)}</td><td>${escHtmlUcv2(versionText)}</td></tr>`;
 }
 
 // The main apply's own row set: every Updated/Added mod (all of them -- Apply never skips these
@@ -1832,12 +2035,12 @@ function ucv2BuildMainApplyRows() {
   // The version text is the INSTALLED version -> the new one, never the old collection record's version; a row
   // whose only change is the install options shows the version once, with the same note the review uses.
   r.updated.forEach((u) => rows.push({
-    modKey: ucv2UpdatedModId(u), name: u.new.name, kind: 'update',
+    modKey: ucv2UpdatedModId(u), name: u.new.name, kind: 'update', disabled: !!u.disabled,
     versionText: u.fileChanged === false
       ? `${ucv2VersionLabel(u.new.version)} · install options changed`
       : `${ucv2VersionLabel(u.liveInstalledVersion ?? u.old.version)} → ${ucv2VersionLabel(u.new.version)}`,
   }));
-  r.added.forEach((m) => rows.push({ modKey: ucv2AddedModId(m), name: m.name, versionText: ucv2VersionLabel(m.version), kind: 'add' }));
+  r.added.forEach((m) => rows.push({ modKey: ucv2AddedModId(m), name: m.name, versionText: ucv2VersionLabel(m.version), kind: 'add', disabled: !!m.disabled, repeat: (r.addedRepeats || {})[ucv2AddedModId(m)] }));
   r.removed.filter((m) => !ucv2KeepRemovedModIds.has(ucv2RemovedModId(m)))
     .forEach((m) => rows.push({ modKey: ucv2RemovedModId(m), name: m.name, versionText: m.version ? ucv2VersionLabel(m.version) : '', kind: 'remove' }));
   return rows;
@@ -1851,15 +2054,16 @@ function ucv2BuildMainApplyRows() {
 // `added` entries retain their real source.modId, and runApply's Added-mod loop keys its SSE frames
 // by that same value regardless of which apply pass is running.
 function ucv2BuildOptionalApplyRows(mods) {
-  return mods.map((m) => ({ modKey: ucv2AddedModId(m), name: m.name, versionText: ucv2VersionLabel(m.version) }));
+  return mods.map((m) => ({ modKey: ucv2AddedModId(m), name: m.name, versionText: ucv2VersionLabel(m.version), disabled: !!m.disabled }));
 }
 
 function ucv2RenderApplyProgressScreen(rows, title, thumbUrl) {
   $ucv2('ucv2ApplyProgressTitle').textContent = title;
   ucv2SetScreenHeadThumb('ucv2ApplyProgressThumb', thumbUrl);
   $ucv2('ucv2ApplyProgressPhaseText').textContent = 'Starting…';
-  $ucv2('ucv2ApplyProgressFill').style.width = '0%';
-  $ucv2('ucv2ApplyProgressTableBody').innerHTML = rows.map((r, i) => ucv2ApplyProgressRowHtml(r.modKey, r.name, r.versionText, r.kind, i)).join('');
+  ucv2ClearVortexRetry();
+  ucv2SetApplyBar(null);
+  $ucv2('ucv2ApplyProgressTableBody').innerHTML = rows.map((r, i) => ucv2ApplyProgressRowHtml(r.modKey, r.name, r.versionText, r.kind, i, r.repeat)).join('');
   ucv2ApplyProgressRowData = rows;
   ucv2ApplyTracker = ucv2CreateApplyRowTracker(rows);
   ucv2ApplyProgressTotal = rows.length;
@@ -1874,6 +2078,7 @@ $ucv2('ucv2ReviewTableBody').addEventListener('change', (e) => {
   if (cb.checked) ucv2KeepInstalledModIds.add(cb.dataset.ucv2KeepModid);
   else ucv2KeepInstalledModIds.delete(cb.dataset.ucv2KeepModid);
   ucv2UpdateKeepCount();
+  if (ucv2CurrentReview) ucv2DrawMissingDownloads(ucv2CurrentReview);
 });
 $ucv2('ucv2KeepSelectAllBtn').addEventListener('click', () => {
   // Only mods that actually HAVE a checkbox (ucv2HasKeepChoice) -- otherwise Select all would
@@ -1895,9 +2100,159 @@ $ucv2('ucv2KeepClearBtn').addEventListener('click', () => {
   ucv2SyncKeepCheckboxes();
 });
 
+// ---- Pre-flight heads-up (2026-11-21) ----
+// Two quiet warning lines above the review, drawn only when true and actionable; Apply is never blocked.
+// Words below are honest placeholders for the design side's Gemini pass (serious register).
+const UCV2_PREFLIGHT_UNDEPLOYED = 'Vortex has changes not deployed yet. Open Vortex and deploy first, so the update starts clean.';
+const UCV2_PREFLIGHT_DISMISS_LABEL = "Don't remind me about these";
+const UCV2_RESULT_EXTERNAL_NOTE = 'Vortex may ask about file changes when it next deploys. Choose Revert all changes for "File content modified" and Save all changes for "Source files were deleted" to keep the updated files. Check rows with thousands of files before choosing Save all changes.';
+const UCV2_PREFLIGHT_IGNORE_KEY = 'ucv2PreflightIgnoredMods';
+let ucv2PreflightToken = 0;
+let ucv2PreflightFileCount = 0; // files of the listed (not dismissed) mods; the result screen says its line only when > 0
+
+function ucv2PreflightIgnored() {
+  try { return new Set(JSON.parse(localStorage.getItem(UCV2_PREFLIGHT_IGNORE_KEY) || '[]')); } catch { return new Set(); }
+}
+function ucv2PreflightFilesWords(count, mods) {
+  const names = mods.slice(0, 3).map((m) => m.name);
+  const more = mods.length > 3 ? ` and ${mods.length - 3} more` : '';
+  const files = `${count} file${count === 1 ? '' : 's'}`;
+  const modWord = `${mods.length} mod${mods.length === 1 ? '' : 's'}`;
+  return `${files} in ${modWord} this update will change ${count === 1 ? 'was' : 'were'} changed outside Vortex (such as by ESLifier or another tool that writes into your game folder): ${names.join(', ')}${more}. `
+    + 'When Vortex asks after updating, choose Revert all changes for "File content modified" and Save all changes for "Source files were deleted" to keep the updated files, then run that tool again.';
+}
+function ucv2ClearPreflight() {
+  ucv2PreflightToken++;
+  ucv2PreflightFileCount = 0;
+  const box = document.getElementById('ucv2PreflightNotes');
+  if (box) box.innerHTML = '';
+}
+function ucv2DrawPreflight(answer) {
+  const box = $ucv2('ucv2PreflightNotes');
+  const ignored = ucv2PreflightIgnored();
+  const mods = (answer.differing || []).filter((d) => d && d.count > 0 && !ignored.has(String(d.name).toLowerCase()));
+  const count = mods.reduce((n, d) => n + d.count, 0);
+  ucv2PreflightFileCount = count;
+  let html = '';
+  if (answer.pending) html += `<p style="color:var(--warning)">⚠️ ${escHtmlUcv2(UCV2_PREFLIGHT_UNDEPLOYED)}</p>`;
+  if (mods.length > 0) {
+    html += `<p style="color:var(--warning)">⚠️ ${escHtmlUcv2(ucv2PreflightFilesWords(count, mods))} `
+      + `<button type="button" class="btn btn--ghost btn--small" id="ucv2PreflightDismissBtn">${escHtmlUcv2(UCV2_PREFLIGHT_DISMISS_LABEL)}</button></p>`;
+  }
+  box.innerHTML = html;
+  const btn = document.getElementById('ucv2PreflightDismissBtn');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const set = ucv2PreflightIgnored();
+      for (const m of mods) set.add(String(m.name).toLowerCase());
+      try { localStorage.setItem(UCV2_PREFLIGHT_IGNORE_KEY, JSON.stringify([...set])); } catch { /* not remembered */ }
+      ucv2DrawPreflight(answer);
+    });
+  }
+}
+// Asked once when a review opens. Any trouble (old Bridge, no answer) shows nothing, never an error.
+async function ucv2RunPreflight(review) {
+  if (review.preflightAsked) return; // the review screen re-draws after each small step; ask once per review
+  review.preflightAsked = true;
+  ucv2ClearPreflight();
+  const mine = ucv2PreflightToken;
+  try {
+    const updated = (review.updated || []).filter((u) => u && u.old && u.old.source).map((u) => ({ name: u.new && u.new.name, source: u.old.source }));
+    const answer = await ucv2Api('POST', '/api/update-collection-v2/preflight', { updated });
+    if (mine !== ucv2PreflightToken || ucv2CurrentReview !== review) return; // a newer scan started meanwhile
+    if (answer && typeof answer === 'object') ucv2DrawPreflight(answer);
+  } catch (e) { /* nothing to say */ }
+}
+// ---- Missing files that can't be downloaded (2026-11-28) ----
+// Said on the review, before Apply, so nobody finds out from the result screen. Only drawn when a download really is
+// not possible and something really is missing. Words approved 2026-11-28 (design/mockup-download-words.html).
+// One entry per paragraph; **x** is bold. These are fixed words: nothing but the count is ever put into them.
+const UCV2_MISSING_WHY = {
+  off: {
+    many: ['The **Download missing archives automatically** setting is off. Turn it on in **Settings** before you apply, or download them yourself from the links below and put them in your Vortex downloads folder.'],
+    one: ['The **Download missing archives automatically** setting is off. Turn it on in **Settings** before you apply, or download it yourself from the link below and put it in your Vortex downloads folder.'],
+  },
+  'no-key': {
+    many: ["They can't be downloaded automatically because no Nexus API key is saved in **Settings**. If you have Nexus Premium, add your key there.",
+      'Or download them yourself from the links below and put them in your Vortex downloads folder before you apply.'],
+    one: ["It can't be downloaded automatically because no Nexus API key is saved in **Settings**. If you have Nexus Premium, add your key there.",
+      'Or download it yourself from the link below and put it in your Vortex downloads folder before you apply.'],
+  },
+  'not-premium': {
+    many: ['Automatic downloads need a Nexus Premium account. Download the files yourself from the links below before you apply, and put them in your Vortex downloads folder.'],
+    one: ['Automatic downloads need a Nexus Premium account. Download it yourself from the link below before you apply, and put it in your Vortex downloads folder.'],
+  },
+};
+// The warning's paragraphs: what is missing, what to do, what happens otherwise.
+function ucv2MissingDownloadsParagraphs(count, reason) {
+  const one = count === 1;
+  const why = UCV2_MISSING_WHY[reason];
+  return [
+    one ? "1 file this update needs isn't in your downloads folder." : `${Number(count)} files this update needs aren't in your downloads folder.`,
+    ...(why ? (one ? why.one : why.many) : []),
+    one ? 'Without it, that mod will fail to update or install.' : 'Without them, those mods will fail to update or install.',
+  ];
+}
+// Settings was just saved (the option or the key may have changed): ask again for the review that is open.
+window.ucv2SettingsSaved = () => {
+  if (!ucv2CurrentReview || ucv2CurrentReview.continueOnly) return;
+  ucv2CurrentReview.missingDownloads = null;
+  ucv2RunMissingDownloads(ucv2CurrentReview);
+};
+// The files this apply would need: every updated mod whose file changes (not the ones kept as installed) and every new one.
+function ucv2FilesNeeded(r) {
+  const ask = (m, key) => ({ key, name: m.name, source: m.source, domainName: m.domainName });
+  return [
+    ...(r.updated || []).filter((u) => u.fileChanged !== false).map((u) => ask(u.new, ucv2UpdatedModId(u))),
+    ...(r.added || []).map((m) => ask(m, ucv2AddedModId(m))),
+  ];
+}
+function ucv2DrawMissingDownloads(review) {
+  const box = document.getElementById('ucv2MissingDownloads');
+  if (!box) return;
+  const answer = review.missingDownloads;
+  const missing = ((answer && answer.missing) || []).filter((f) => !ucv2KeepInstalledModIds.has(f.key));
+  if (missing.length === 0) { box.innerHTML = ''; return; }
+  const wasOpen = !!box.querySelector('details[open]');
+  const items = missing.map((f) => `<li><a href="${escHtmlUcv2(f.url)}" class="ucv2-missing-link" target="_blank" rel="noopener">${escHtmlUcv2(f.name)}</a>`
+    + `${f.fileName && f.fileName !== f.name ? ` <span class="muted">${escHtmlUcv2(f.fileName)}</span>` : ''}</li>`).join('');
+  const list = `<ul class="ucv2-missing-list">${items}</ul>`;
+  // One triangle; every line of every paragraph, and the list, starts at the same place after it.
+  box.innerHTML = '<div class="callout callout--warning ucv2-missing-callout"><div class="callout__body callout__body--icon"><span class="callout__icon">⚠️</span>'
+    + ucv2MissingDownloadsParagraphs(missing.length, answer.reason).map((p) => `<p>${ucv2BoldWords(p)}</p>`).join('')
+    + (missing.length > 5
+      ? `<details class="chip-list-details"${wasOpen ? ' open' : ''}><summary><span class="chip-list-details__caret">▸</span> Show the list</summary><div class="chip-list-details__body">${list}</div></details>`
+      : list)
+    + '</div></div>';
+}
+// Asked once per review (and again when Settings may have changed it). Any trouble shows nothing.
+async function ucv2RunMissingDownloads(review) {
+  const box = document.getElementById('ucv2MissingDownloads');
+  if (!box) return;
+  ucv2DrawMissingDownloads(review);
+  if (review.missingDownloads || review.missingDownloadsAsking) return;
+  review.missingDownloadsAsking = true;
+  try {
+    const answer = await ucv2Api('POST', '/api/update-collection-v2/missing-downloads', { mods: ucv2FilesNeeded(review) });
+    if (ucv2CurrentReview !== review) return;
+    review.missingDownloads = answer;
+    ucv2DrawMissingDownloads(review);
+  } catch (e) { /* nothing to say */ } finally { review.missingDownloadsAsking = false; }
+}
+
+function ucv2ShowResultExternalNote() {
+  const el = $ucv2('ucv2ResultExternalNote');
+  if (!el) return;
+  el.textContent = ucv2PreflightFileCount > 0 ? `⚠️ ${UCV2_RESULT_EXTERNAL_NOTE}` : '';
+  el.classList.toggle('hidden', !(ucv2PreflightFileCount > 0));
+}
+
 function ucv2RenderReviewScreen() {
   const r = ucv2CurrentReview;
+  ucv2RenderIgnoreCheck(r);
   if (r.continueOnly) { ucv2RenderContinueOnly(r); return; }
+  ucv2RunPreflight(r);
+  ucv2RunMissingDownloads(r);
   // A normal review: bring back whatever the Continue screen hid.
   for (const id of ['ucv2ReviewTableWrap', 'ucv2ApplyUpdateBtn']) { const el = $ucv2(id); if (el) el.classList.remove('hidden'); }
   $ucv2('ucv2ReviewTitle').textContent = `${r.collectionName} — ${ucv2RevisionLabel()}`;
@@ -1983,6 +2338,14 @@ function ucv2RenderReviewScreen() {
   }
 
   ucv2RenderContinueGroups(r);
+  // The collection's own rules that will be tidied (only drawn when there is something), and the check action.
+  const tidyBox = $ucv2('ucv2ReviewRuleTidy');
+  if (tidyBox) {
+    const tp = r.ruleTidyPreview;
+    tidyBox.innerHTML = (tp && tp.total > 0
+      ? `<div class="callout callout--info" style="margin-top:16px"><div class="callout__title">ℹ️ The collection's rules will be tidied</div><div class="callout__body">${escHtmlUcv2(ucv2RuleTidyCounts(tp, 'will'))}${ucv2RuleTidyWhichHtml(tp)}</div></div>`
+      : '') + ucv2RuleCheckRowHtml();
+  }
 
   // Pre-check "keep installed version" for a mod whose live install is genuinely newer than this
   // revision's own pin -- a real, deliberate default the director asked for; see
@@ -2046,7 +2409,9 @@ function ucv2RenderReviewScreen() {
     // Ignored (2026-08-30, real Vortex-confirmed status, rule.ignored === true) -- never processed by
     // Apply (see reviewUpdateCore's own ignoredAdded computation, server-side), so no modKey/live
     // progress tracking is needed the way a real Added row gets one.
-    ...r.ignored.map((m) => ucv2RowHtml('Ignored', 'status-pill--ignored', m.name, ucv2VersionLabel(m.version), '', m.author, m.instructions, undefined, undefined, undefined, undefined, m.source?.type === 'bundle')),
+    // The note under a row says why, when the ignored rule names another file than the one listed.
+    ...r.ignored.map((m) => ucv2RowHtml('Ignored', 'status-pill--ignored', m.name, ucv2VersionLabel(m.version), '', m.author, m.instructions, undefined, undefined, undefined, undefined, m.source?.type === 'bundle',
+      undefined, undefined, (r.ignoredNotes || {})[ucv2AddedModId(m)])),
     // Disabled mods out of the Unchanged bucket (2026-08-30, director-caught real UX gap): a Disabled
     // mod IS a real change from this screen's own point of view (it needs re-disabling once the
     // update finishes, same Phase 2b restoration every other Disabled row already relies on) --
@@ -2088,6 +2453,17 @@ function ucv2RenderReviewScreen() {
   if (!anyRows) $ucv2('ucv2ReviewEmpty').textContent = "Nothing to show here for this update.";
   $ucv2('ucv2KeepSelectionBar').classList.toggle('hidden', !hasRealKeepChoices);
   ucv2UpdateKeepCount();
+}
+
+// The collection's rules could not be read: said above the list, and nothing can be applied (the server refuses too).
+function ucv2RenderIgnoreCheck(r) {
+  const box = $ucv2('ucv2ReviewIgnoreCheck');
+  box.classList.toggle('hidden', !r.ignoreCheckFailed);
+  // One triangle; every line of every paragraph starts at the same place after it.
+  box.innerHTML = r.ignoreCheckFailed ? `<div class="callout__body callout__body--icon"><span class="callout__icon">⚠️</span>${
+    r.ignoreCheckFailed.split('\n').map((p) => `<p>${escHtmlUcv2(p)}</p>`).join('')}</div>` : '';
+  const btn = $ucv2('ucv2ApplyUpdateBtn');
+  if (r.ignoreCheckFailed) { btn.disabled = true; btn.dataset.ignoreCheck = '1'; } else if (btn.dataset.ignoreCheck) { btn.disabled = false; delete btn.dataset.ignoreCheck; }
 }
 
 // Status filter pills (2026-08-28, director's own catch: "we don't have our pill filters, like our
@@ -2167,6 +2543,13 @@ function ucv2OpenInstructions(title, body) {
   $ucv2('ucv2InstrModalBody').textContent = body;
   $ucv2('ucv2InstrModal').classList.add('open');
 }
+// The missing-file links open their own window (DESIGN.md: external links open in a separate window, not a tab).
+document.addEventListener('click', (e) => {
+  const a = e.target && e.target.closest ? e.target.closest('.ucv2-missing-link') : null;
+  if (!a) return;
+  e.preventDefault();
+  window.open(a.href, '_blank', 'noopener,width=1200,height=900');
+});
 // Delegated -- rows are re-rendered wholesale via innerHTML on every review, so a per-button listener
 // would need re-attaching every time; one listener on the table body covers every row, present or future.
 $ucv2('ucv2ReviewTableBody').addEventListener('click', (e) => {
@@ -2356,7 +2739,7 @@ let ucv2ApplyEventSource = null;
 
 function ucv2FinishApplyStream() {
   if (ucv2ApplyEventSource) { ucv2ApplyEventSource.close(); ucv2ApplyEventSource = null; }
-  ucv2StopApplyStallPolling();
+  ucv2ClearVortexRetry();
   ucv2SetApplyBtnState(false, 'Apply Update →');
   $ucv2('ucv2Loading').classList.add('hidden');
 }
@@ -2364,19 +2747,12 @@ function ucv2FinishApplyStream() {
 // Now targets the dedicated Apply Progress screen's own phase-indicator text (2026-08-28) -- the old
 // inline #ucv2ApplyProgress callout on the Review screen is gone; progress lives entirely on its own
 // screen now, matching the mockup's own #applyPhaseText.
-// indeterminate (2026-10-23): a step with no real count (a pause, one big read) fills the bar to the app's
-// "mostly full" look (the Remove Collection convention) instead of resetting it to empty.
-function ucv2SetApplyPhase(message, current, total, indeterminate) {
+// A step with a real count fills the bar by it; any other step gets ucv2SetApplyBar's no-count look.
+function ucv2SetApplyPhase(message, current, total) {
   $ucv2('ucv2ApplyProgressPhaseText').textContent = current && total ? `${current} / ${total} — ${message}` : message;
-  // Fill bar now tracks whatever phase is actually running (2026-08-30, director's own catch: it sat
-  // frozen at 0% through prepareApply's own real, multi-minute pre-flight scan since only mod-complete
-  // ever bumped it before -- that phase has no mod rows to complete at all). A bare 'phase' frame
-  // (current/total both undefined) resets it to 0% for the new phase about to start; a 'progress'
-  // frame sets it directly from THAT phase's own real current/total -- a genuinely different scale
-  // than ucv2ApplyProgressTotal (the real per-mod write count), not something to reconcile with it.
-  // The real write phase's own mod-complete handler (ucv2BumpApplyProgressBar) takes back over once
-  // it starts firing, same as before.
-  $ucv2('ucv2ApplyProgressFill').style.width = current && total ? `${Math.round((current / total) * 100)}%` : (indeterminate ? '90%' : '0%');
+  // A 'progress' frame's own current/total is that step's scale -- not the per-mod write count that
+  // ucv2BumpApplyProgressBar uses, which takes the bar back once mods start finishing.
+  ucv2SetApplyBar(current && total ? current / total : null);
 }
 
 // Real status vocabulary/colors (2026-08-28, director's own build spec) -- every pill here renders
@@ -2384,12 +2760,12 @@ function ucv2SetApplyPhase(message, current, total, indeterminate) {
 // file's own header comment for why Downloading/Installing get distinct colors and Enabled is a real
 // filled pill, both deliberate overrides of real Vortex's own convention.
 // Carries out what ucv2ApplyTracker decided (see update-collection-v2-apply-rows.js). A failed row keeps its
-// real pill and message; a finished one fades out; a row the run never touched says so (settle()).
+// real pill and message; a finished one says how it ended; a row the run never touched says so (settle()).
+// No row is ever taken out of the table.
 function ucv2RunApplyRowOps(ops) {
   for (const o of ops) {
     if (o.op === 'top') ucv2MoveApplyProgressRowToTop(o.index);
-    else if (o.op === 'pill') ucv2UpdateApplyProgressRow(o.index, o.key, o.label, o.title);
-    else if (o.op === 'remove') ucv2RemoveApplyProgressRow(o.index);
+    else if (o.op === 'pill') ucv2UpdateApplyProgressRow(o.index, o.key, o.label, o.title, o.quiet);
     else if (o.op === 'failed') {
       const rowKind = (ucv2ApplyProgressRowData[o.index] || {}).kind;
       // A known failure status (status-labels.js's own STATUS_TEXT table, shared with Stats Report/Rebuild
@@ -2403,9 +2779,13 @@ function ucv2RunApplyRowOps(ops) {
 }
 
 function ucv2HandleApplyEvent(frame) {
-  ucv2ApplyLastEventAt = Date.now(); // resets the SSE-quiet fallback timer -- see ucv2StartApplyStallPolling
+  // Waiting on Vortex is not a step: it shows under the step that is running, and only these frames change it.
+  if (frame.type === 'bridge-retry') {
+    ucv2ShowVortexRetry(frame);
+    return;
+  }
   if (frame.type === 'phase') {
-    ucv2SetApplyPhase(frame.message, undefined, undefined, frame.indeterminate === true);
+    ucv2SetApplyPhase(frame.message);
   } else if (frame.type === 'progress') {
     ucv2SetApplyPhase(frame.message, frame.current, frame.total);
   } else if (frame.type === 'mod-start') {
@@ -2425,10 +2805,7 @@ function ucv2HandleApplyEvent(frame) {
     if (ucv2ApplyTracker) ucv2RunApplyRowOps(ucv2ApplyTracker.apply(frame));
   } else if (frame.type === 'mod-complete') {
     ucv2BumpApplyProgressBar();
-    // A Remove row that genuinely succeeded (or was skipped/already-done) fades and vanishes; so does an
-    // Updated/Added row that succeeded (2026-08-30 -- with hundreds of rows a settled one just buries what's
-    // still happening; the full list comes back on ucv2RenderApplyResult). A FAILED row stays put with a real
-    // pill -- never silently hidden.
+    // The row stays and says how it ended; whatever is being worked on floats above it.
     if (ucv2ApplyTracker) ucv2RunApplyRowOps(ucv2ApplyTracker.apply(frame));
   } else if (frame.type === 'mods-settled') {
     // Sent by the server the moment every per-mod step is finished, well before the long tail (collection
@@ -2455,6 +2832,13 @@ function ucv2HandleApplyEvent(frame) {
     // the stream for these two. frame.optional (set on every /apply-optional error frame, same flag
     // its own 'done' frame already carries) routes the retry + return-screen to the Optional Installs
     // flow instead of the main one -- getting this wrong would silently retry/redirect the wrong pass.
+    // A reloaded page no longer holds the choices a retry would need: show what the server said and go back.
+    if (ucv2ApplyRestored) {
+      ucv2ApplyRestored = false;
+      ucv2CancelReview();
+      ucv2ShowCriticalError(frame.message || 'The apply failed.');
+      return;
+    }
     const isOptional = !!frame.optional;
     const retry = isOptional ? () => ucv2StartOptionalApply(ucv2LastOptionalApplyMods) : () => ucv2ConfirmApply();
     const returnScreen = isOptional ? 'ucv2ScreenOptionalInstalls' : 'ucv2Screen2';
@@ -2517,9 +2901,13 @@ function ucv2HandleApplyEvent(frame) {
 
 async function ucv2ConfirmApply(extra) {
   $ucv2('ucv2ApplyConfirmModal').classList.remove('open');
+  ucv2ApplyRestored = false;
   ucv2HideCriticalError();
   ucv2SetApplyBtnState(true, 'Applying…');
   ucv2ShowLoading(UCV2_LOADING_TEXT_ONE_COLLECTION);
+  // The apply screen as it will be drawn. The server keeps it, so a reloaded page can draw it again.
+  const r = ucv2CurrentReview;
+  const view = ucv2ApplyView(false, ucv2BuildMainApplyRows(), `Applying updates to ${r.collectionName} — Rev ${r.newRevisionNumber ?? '?'}`);
   let result;
   try {
     // 202 with an empty body as soon as basic validation + the single-apply-at-a-time guard clear
@@ -2551,6 +2939,7 @@ async function ucv2ConfirmApply(extra) {
       fomodPicks: ucv2FomodPicks,
       ignoreFomodValidationModIds: [...ucv2IgnoreFomodValidationModIds],
       ignoredDependencyBreakKeys: [...ucv2IgnoredDependencyBreakKeys],
+      view,
       ...(extra || {}),
     });
   } catch (e) {
@@ -2568,25 +2957,105 @@ async function ucv2ConfirmApply(extra) {
   // the dedicated Apply Progress screen (2026-08-28) BEFORE subscribing -- every row starts "Download
   // pending"/no pill mutation happens until a real frame arrives, so there's no risk of a frame
   // racing ahead of the table existing in the DOM.
+  ucv2ShowRunningApply(view);
+}
+
+// "Rev {N}" alone in the title, not the M→N range ucv2RevisionLabel() uses elsewhere -- matches the mockup's
+// own exact title spec ("Applying updates to {collection} — Rev {N}"), the revision being applied TO.
+// review: only what the apply, result and Optional Installs screens read.
+function ucv2ApplyView(optional, rows, title) {
   const r = ucv2CurrentReview;
-  // "Rev {N}" alone here, not the M→N range ucv2RevisionLabel() uses elsewhere -- matches the
-  // mockup's own exact title spec ("Applying updates to {collection} — Rev {N}"), the revision
-  // actually being applied TO, not the range being applied FROM.
-  ucv2RenderApplyProgressScreen(ucv2BuildMainApplyRows(), `Applying updates to ${r.collectionName} — Rev ${r.newRevisionNumber ?? '?'}`, r.pictureUrl);
-  // Subscribe to the stream (mirrors pgpatcherLoad's own EventSource setup exactly).
+  return {
+    optional, rows, title,
+    thumbUrl: r.pictureUrl || null,
+    review: {
+      collectionModId: r.collectionModId || ucv2ActiveReviewModId, collectionName: r.collectionName,
+      newRevisionNumber: r.newRevisionNumber, pictureUrl: r.pictureUrl || null, collectionSlug: r.collectionSlug || null,
+      optionalMods: r.optionalMods || [], notPickedOptional: r.notPickedOptional || [],
+      removed: r.removed && r.removed.length ? [{}] : [], // only whether there was a Remove step
+    },
+  };
+}
+
+// Draws the apply screen and follows the run. A new stream is sent everything from the start of the run, so
+// the same call serves a reloaded page.
+function ucv2ShowRunningApply(view) {
+  ucv2ResetRuleCheck(); // an answer from before this run says nothing about the rules after it
+  // Drawn BEFORE subscribing, so no frame can arrive ahead of its row. Every row starts "pending".
+  ucv2RenderApplyProgressScreen(view.rows, view.title, view.thumbUrl);
+  // Subscribe to the stream (mirrors pgpatcherLoad's own EventSource setup exactly). A dropped connection is
+  // reopened by the browser, which asks for the frames it missed.
   if (ucv2ApplyEventSource) ucv2ApplyEventSource.close();
   const es = new EventSource('/api/update-collection-v2/apply/events');
   ucv2ApplyEventSource = es;
   es.onmessage = (msg) => ucv2HandleApplyEvent(JSON.parse(msg.data));
-  ucv2StartApplyStallPolling();
 }
+
+// A page loaded (or reloaded) while an apply is running gets its screen and rows back. True when it did.
+let ucv2ApplyRestored = false;
+let ucv2RestorePending = null;
+function ucv2RestoreRunningApply() {
+  const check = (async () => {
+    let answer = null;
+    try { answer = await ucv2Api('GET', '/api/update-collection-v2/apply/active'); } catch { return false; }
+    if (ucv2ApplyEventSource) return true;
+    const view = answer && answer.active ? answer.view : null;
+    if (!view || !Array.isArray(view.rows)) return false;
+    ucv2CurrentReview = ucv2NormalizeReview(view.review || {});
+    ucv2ActiveReviewModId = answer.collectionModId;
+    ucv2OptionalFlowActive = !!view.optional;
+    ucv2ApplyRestored = true;
+    ucv2SetApplyBtnState(true, 'Applying…');
+    ucv2UpdateReviewLockUI();
+    $ucv2('ucv2Loading').classList.add('hidden');
+    ucv2ShowRunningApply(view);
+    return true;
+  })();
+  ucv2RestorePending = check;
+  check.finally(() => { if (ucv2RestorePending === check) ucv2RestorePending = null; });
+  return check;
+}
+setTimeout(ucv2RestoreRunningApply, 0); // after every page script has loaded
+
 // A fresh apply started from the review: an earlier "Ignore" never covers it.
 $ucv2('ucv2ApplyConfirmOk').addEventListener('click', () => { ucv2IgnoredDependencyBreakKeys = new Set(); ucv2ConfirmApply(); });
+
+// Escapes, then turns **x** into bold. Only ever given the fixed, approved words.
+function ucv2BoldWords(text) {
+  return escHtmlUcv2(text).replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+}
+// Failed-row reasons that are several paragraphs (approved 2026-11-28). The server sends them plain, one paragraph per
+// line; here they get their paragraphs and bold. The missing-file ones, by setup, are in
+// update-collection-v2-missing-file-words.js; the rest are below (the runner holds the same words). Any other reason
+// is shown exactly as it came.
+const UCV2_TWO_PARAGRAPH_REASONS = new Map([
+  ["Couldn't identify the file for this row.\nGo back and review the collection again.",
+    ["Couldn't identify the file for this row.", 'Go back and review the collection again.']],
+]);
+// The paragraphs as HTML, or '' when the reason is an ordinary one-line one. several: the reason is said once above
+// the list of the two or more mods that share it.
+function ucv2ReasonParagraphsHtml(message, several = false) {
+  const bySetup = ucv2SetupReasonFor(message);
+  const paragraphs = bySetup ? (several ? bySetup.many : bySetup.one) : UCV2_TWO_PARAGRAPH_REASONS.get(message);
+  return paragraphs ? paragraphs.map((p) => `<p>${ucv2BoldWords(p)}</p>`).join('') : '';
+}
 
 // Per-problem Retry (2026-08-23) -- ucv2ProblemMessageHtml is split out from ucv2ProblemLineHtml so a
 // failed retry can rebuild just the message span in place (see the click handler below) without
 // re-rendering the whole <li> (which would also mean re-attaching its own Retry button state).
+// The ignored-mods problem (IGNORE_NOT_SAVED_MESSAGE on the server): two paragraphs, Retry in bold.
+const UCV2_IGNORE_NOT_SAVED_TEXT = 'Vortex did not confirm that your ignored mods are still marked as ignored for their new versions.\nPress Retry. Then check those mods in Vortex before you install anything from the collection.';
+// Messages drawn as paragraphs under the callout's one triangle, with no bullet.
+const ucv2IsHangingMessage = (message) => message === UCV2_IGNORE_NOT_SAVED_TEXT || ucv2IsCleanupMessage(message);
 function ucv2ProblemMessageHtml(label, name, message) {
+  if (ucv2IsCleanupMessage(message)) {
+    const [heading, body] = message.split('\n');
+    return `<p><strong>${escHtmlUcv2(heading)}</strong></p><p>${escHtmlUcv2(body).replace('Retry', '<strong>Retry</strong>')}</p>`;
+  }
+  if (message === UCV2_IGNORE_NOT_SAVED_TEXT) {
+    const [what, todo] = message.split('\n');
+    return `<p><strong>${escHtmlUcv2(label)}:</strong> ${escHtmlUcv2(what)}</p><p>${escHtmlUcv2(todo).replace('Retry', '<strong>Retry</strong>')}</p>`;
+  }
   return `<strong>${escHtmlUcv2(label)}${name ? ` — ${escHtmlUcv2(name)}` : ''}:</strong> ${escHtmlUcv2(message || 'Failed.')}`;
 }
 
@@ -2601,7 +3070,8 @@ function ucv2ProblemLineHtml(p, i) {
   if (!p.retry) return `<li>${msgHtml}</li>`;
   const modIdAttr = p.retry.modId ? ` data-ucv2-retry-modid="${escHtmlUcv2(p.retry.modId)}"` : '';
   return `<li data-ucv2-problem-index="${i}" data-ucv2-problem-label="${escHtmlUcv2(p.label)}" data-ucv2-problem-name="${escHtmlUcv2(p.name || '')}" style="display: flex; align-items: center; gap: 12px; justify-content: space-between;">`
-    + `<span class="ucv2-problem-text">${msgHtml}</span>`
+    // (a div, not a span, so it can hold paragraphs)
+    + `<div class="ucv2-problem-text">${msgHtml}</div>`
     + `<button type="button" class="btn btn--ghost btn--small ucv2-problem-retry" data-ucv2-retry-kind="${escHtmlUcv2(p.retry.kind)}"${modIdAttr}>${ucv2RetryButtonLabel(p.message)}</button>`
     + `</li>`;
 }
@@ -2619,11 +3089,14 @@ function ucv2ProblemLineHtml(p, i) {
 // ucv2MaybeClearApplyProblemsBadge need that shape unchanged; this only changes the label/message
 // content inside it.
 function ucv2GroupedProblemLineHtml(p, i, suppressMessage) {
-  const nameHtml = `${escHtmlUcv2(p.name || '')}${(!suppressMessage && p.message) ? ` — ${escHtmlUcv2(p.message)}` : ''}`;
+  const paragraphs = suppressMessage ? '' : ucv2ReasonParagraphsHtml(p.message);
+  const nameHtml = paragraphs ? `${escHtmlUcv2(p.name || '')}${paragraphs}`
+    : `${escHtmlUcv2(p.name || '')}${(!suppressMessage && p.message) ? ` — ${escHtmlUcv2(p.message)}` : ''}`;
   if (!p.retry) return `<li class="muted">${nameHtml}</li>`;
   const modIdAttr = p.retry.modId ? ` data-ucv2-retry-modid="${escHtmlUcv2(p.retry.modId)}"` : '';
   return `<li data-ucv2-problem-index="${i}" data-ucv2-problem-label="${escHtmlUcv2(p.label)}" data-ucv2-problem-name="${escHtmlUcv2(p.name || '')}" style="display: flex; align-items: center; gap: 12px; justify-content: space-between;">`
-    + `<span class="ucv2-problem-text muted">${nameHtml}</span>`
+    // (a div, not a span, so it can hold paragraphs)
+    + `<div class="ucv2-problem-text muted">${nameHtml}</div>`
     + `<button type="button" class="btn btn--ghost btn--small ucv2-problem-retry" data-ucv2-retry-kind="${escHtmlUcv2(p.retry.kind)}"${modIdAttr}>${ucv2RetryButtonLabel(p.message)}</button>`
     + `</li>`;
 }
@@ -2639,19 +3112,28 @@ function ucv2GroupedProblemLineHtml(p, i, suppressMessage) {
 function ucv2ProblemsHtml(problems) {
   const { groups, ungrouped } = ucv2GroupProblems(problems);
   const groupsHtml = groups.map((g) => {
-    const listHtml = `<ul style="margin:0 0 4px;padding-left:20px">${g.items.map((p, i) => ucv2GroupedProblemLineHtml(p, i, g.suppressMessage)).join('')}</ul>`;
+    // One left edge under the title's one triangle: heading, reason and rows all start where the title's words do, no bullets.
+    const listHtml = `<ul class="ucv2-hang-rows">${g.items.map((p, i) => ucv2GroupedProblemLineHtml(p, i, g.suppressMessage)).join('')}</ul>`;
+    const sharedParagraphs = g.body ? ucv2ReasonParagraphsHtml(g.body, g.items.length > 1) : '';
+    const bodyHtml = sharedParagraphs
+      ? `<div class="ucv2-group-reason" data-ucv2-group-body="1" data-ucv2-group-message="${escHtmlUcv2(g.body)}">${sharedParagraphs}</div>`
+      : (g.body ? `<p style="margin:0 0 6px" data-ucv2-group-body="1">${escHtmlUcv2(g.body)}</p>` : '');
     return `<div class="ucv2-problem-group" data-ucv2-problem-group="${escHtmlUcv2(g.label)}">`
       + `<p style="margin:10px 0 4px;font-weight:600">${escHtmlUcv2(g.heading)}</p>`
-      + (g.body ? `<p style="margin:0 0 6px" data-ucv2-group-body="1">${escHtmlUcv2(g.body)}</p>` : '')
+      + bodyHtml
       // collapsible: same <details>/caret pattern the version-conflict window uses
       + (g.collapsible
         ? `<details class="chip-list-details"><summary><span class="chip-list-details__caret">▸</span> Show the list</summary><div class="chip-list-details__body">${listHtml}</div></details>`
         : listHtml)
       + `</div>`;
   }).join('');
-  const ungroupedHtml = ungrouped.length > 0
-    ? `<ul style="margin:0;padding-left:20px">${ungrouped.map(ucv2ProblemLineHtml).join('')}</ul>` : '';
-  return groupsHtml + ungroupedHtml;
+  const ungroupedList = ungrouped.filter((p) => !ucv2IsHangingMessage(p.message));
+  const ungroupedHtml = ungroupedList.length > 0
+    ? `<ul style="margin:0;padding-left:20px">${ungroupedList.map(ucv2ProblemLineHtml).join('')}</ul>` : '';
+  // No bullet: its lines start where the callout title's words do, under the title's one triangle.
+  const hanging = ungrouped.filter((p) => ucv2IsHangingMessage(p.message));
+  const hangingHtml = hanging.length > 0 ? `<ul class="callout__hang-list">${hanging.map(ucv2ProblemLineHtml).join('')}</ul>` : '';
+  return groupsHtml + ungroupedHtml + hangingHtml;
 }
 
 // Once every retryable problem AND every non-retryable note is gone, this apply is genuinely fully
@@ -2681,15 +3163,60 @@ function ucv2SetProblemMessage(li, message) {
   }
   const body = group.querySelector('[data-ucv2-group-body]');
   // Rows that shared the line above them all had that line's reason (that is why it was shared): each gets it as its own now.
-  const shared = body ? body.textContent : '';
+  const shared = body ? ((body.dataset && body.dataset.ucv2GroupMessage) || body.textContent) : '';
+  // The same reason as the one above the list (a Retry that failed the same way): it stays said once.
+  if (body && message === shared && group.querySelectorAll('li').length > 1) return;
   const rows = body ? [...group.querySelectorAll('li')] : [li];
   rows.forEach((row) => {
     const t = row.querySelector('.ucv2-problem-text') || row;
     const rowName = row.dataset.ucv2ProblemName || (t.textContent || '').trim();
     const rowMessage = row === li ? message : shared;
-    t.textContent = rowMessage ? `${rowName} — ${rowMessage}` : rowName;
+    const paragraphs = ucv2ReasonParagraphsHtml(rowMessage);
+    if (paragraphs) {
+      t.innerHTML = `${escHtmlUcv2(rowName)}${paragraphs}`;
+    } else {
+      t.textContent = rowMessage ? `${rowName} — ${rowMessage}` : rowName;
+    }
   });
   if (body) body.remove();
+}
+
+// A group down to one mod says its setup reason on that row, in the one-mod words.
+function ucv2UnshareLastRow(group) {
+  const rows = group.querySelectorAll('li');
+  const body = group.querySelector('[data-ucv2-group-body]');
+  const shared = body && body.dataset ? body.dataset.ucv2GroupMessage : '';
+  if (rows.length === 1 && shared && ucv2SetupReasonFor(shared)) ucv2SetProblemMessage(rows[0], shared);
+}
+
+// A running Retry says what it is doing, on its own row (the Retry request only answers at the end). One line of a
+// fixed height, cut with an ellipsis, so the row never changes size under the pointer. Returns the stop function.
+function ucv2WatchRetryStatus(li, btn, collectionModId, modId) {
+  let line = li.querySelector('.ucv2-retry-status');
+  if (!line) {
+    line = document.createElement('span');
+    line.className = 'ucv2-retry-status muted';
+    li.insertBefore(line, btn);
+  }
+  let stopped = false;
+  let timer = null;
+  // "Retry" is bold where the approved words show it; these lines are the page's own fixed words and byte counts.
+  const say = (text) => {
+    if (/\bRetry\b/.test(text)) line.innerHTML = escHtmlUcv2(text).replace(/\bRetry\b/, '<strong>Retry</strong>');
+    else line.textContent = text;
+    line.title = text;
+  };
+  say(ucv2RetryStatusText({ stage: 'starting' }));
+  const ask = async () => {
+    try {
+      const answer = await ucv2Api('GET', `/api/update-collection-v2/apply/retry-status?collectionModId=${encodeURIComponent(collectionModId)}&modId=${encodeURIComponent(modId)}`);
+      const text = ucv2RetryStatusText(answer && answer.status);
+      if (!stopped && text) say(text);
+    } catch { /* the Retry's own answer reports any real trouble */ }
+    if (!stopped) timer = setTimeout(ask, 700);
+  };
+  timer = setTimeout(ask, 250);
+  return () => { stopped = true; clearTimeout(timer); line.remove(); };
 }
 
 // Split out from the click listener below (2026-08-23) so the bridge-unavailable modal's own "Try
@@ -2702,8 +3229,10 @@ async function ucv2AttemptProblemRetry(btn, li, kind, modId) {
           : '/api/update-collection-v2/apply/retry-membership-cleanup';
   btn.disabled = true;
   btn.textContent = 'Retrying…';
+  const stopStatus = kind === 'mod' ? ucv2WatchRetryStatus(li, btn, ucv2ActiveReviewModId, modId) : () => {};
   try {
     const res = await ucv2Api('POST', endpoint, { collectionModId: ucv2ActiveReviewModId, ...(kind === 'mod' ? { modId, fomodPicks: ucv2FomodPicks, ignoreFomodValidationModIds: [...ucv2IgnoreFomodValidationModIds] } : {}) });
+    stopStatus();
     // A mod that needs a FOMOD choice: the picker opens right here (same picker and same picks as the review step), and the
     // retry continues with the choice. Cancel leaves the row as it is.
     if (kind === 'mod' && res.needsFomod) {
@@ -2735,6 +3264,7 @@ async function ucv2AttemptProblemRetry(btn, li, kind, modId) {
       const group = li.closest('.ucv2-problem-group');
       li.remove();
       if (group && group.querySelectorAll('li').length === 0) group.remove();
+      else if (group) ucv2UnshareLastRow(group);
       ucv2MaybeClearApplyProblemsBadge();
       return;
     }
@@ -2743,6 +3273,7 @@ async function ucv2AttemptProblemRetry(btn, li, kind, modId) {
     btn.disabled = false;
     btn.textContent = ucv2RetryButtonLabel(freshMessage);
   } catch (err) {
+    stopStatus();
     // Case 2 (DESIGN.md's "Bridge-unavailable messaging" section) -- this retry is a step WITHIN the
     // SAME Apply flow that already confirmed the Vortex Bridge at the start (the main Apply endpoint's own
     // ucv2HandleError already uses this exact modal for this exact error class; this retry button is
@@ -2839,6 +3370,108 @@ $ucv2('ucv2ApplyResultSummary').addEventListener('click', (e) => {
   if (e.target.closest('#ucv2ContinueUpdateBtn')) ucv2ContinueUpdateClick();
 });
 
+// ---- Tidying the collection's rules (2026-11-24) ----
+// The words below are drafts, to be run through a Gemini pass (see the handoff).
+function ucv2RuleTidyCounts(s, tense) {
+  const will = tense === 'will';
+  const parts = [];
+  if (s.repeated > 0 || s.old > 0) {
+    const bits = [];
+    if (s.repeated > 0) bits.push(`${s.repeated} repeated`);
+    if (s.old > 0) bits.push(`${s.old} old`);
+    parts.push(`${bits.join(' and ')} ${(s.repeated + s.old) === 1 && bits.length === 1 ? 'rule' : 'rules'} ${will ? 'will be' : 'were'} cleaned up in the collection.`);
+  }
+  if (s.repointed > 0) parts.push(`${s.repointed} ${s.repointed === 1 ? 'rule' : 'rules'} that pointed at an old version ${will ? 'will be' : 'were'} fixed.`);
+  return parts.join(' ');
+}
+function ucv2RuleTidyWhichHtml(s) {
+  const lines = (s.lines || []).map((l) => `<li><strong>${escHtmlUcv2(l.name)}</strong>${l.version ? ` ${escHtmlUcv2(ucv2VersionLabel(l.version))}` : ''} — ${escHtmlUcv2(l.why)}${l.mod ? ` (in ${escHtmlUcv2(l.mod)})` : ''}</li>`);
+  if (lines.length === 0) return '';
+  return `<details class="chip-list-details"><summary><span class="chip-list-details__caret">▸</span> Show which</summary>`
+    + `<div class="chip-list-details__body"><ul style="margin:0;padding-left:20px;font-size:13px">${lines.join('')}</ul></div></details>`;
+}
+function ucv2RuleKeptHtml(s) {
+  const lines = (s.keptLines || []).map((l) => `<li><strong>${escHtmlUcv2(l.name)}</strong>${l.version ? ` ${escHtmlUcv2(ucv2VersionLabel(l.version))}` : ''} — ${escHtmlUcv2(l.why)}${l.mod ? ` (in ${escHtmlUcv2(l.mod)})` : ''}</li>`);
+  if (lines.length === 0) return '';
+  return `<details class="chip-list-details"><summary><span class="chip-list-details__caret">▸</span> Left as they are (${lines.length})</summary>`
+    + `<div class="chip-list-details__body"><ul style="margin:0;padding-left:20px;font-size:13px">${lines.join('')}</ul></div></details>`;
+}
+// The "Check this collection's rules" row: a button and a place for the answer. Drawn on the review and the result page.
+// What the row shows is kept here, so a row drawn again while a request is out still says it is waiting. It belongs to
+// one collection's open review: ucv2ResetRuleCheck forgets it, and an answer that arrives after that is dropped.
+let ucv2RuleCheck = null; // { collectionModId, busy, html, checkId }
+let ucv2RuleCleanRunning = false; // outlives the row: a second "Clean up the rules" does nothing while one is out
+const UCV2_RULES_CHANGED_LINE = "Vortex's rules changed since the check, so nothing was changed. Here is the new list.";
+const UCV2_RULES_CLEAN_UNKNOWN_LINE = "Couldn't confirm the clean-up. Check the rules again to see what is left.";
+function ucv2RuleCheckState() {
+  return ucv2RuleCheck && ucv2RuleCheck.collectionModId === ucv2ActiveReviewModId ? ucv2RuleCheck : null;
+}
+function ucv2RuleCheckInnerHtml() {
+  const st = ucv2RuleCheckState();
+  return `<button type="button" class="btn btn--small" data-ucv2-rulecheck="check"${st && st.busy ? ' disabled' : ''}>Check this collection's rules</button>`
+    + `<div class="ucv2-rulecheck__out" style="margin-top:8px">${st ? st.html : ''}</div>`;
+}
+function ucv2RuleCheckRowHtml() {
+  return `<div class="ucv2-rulecheck" style="margin-top:12px">${ucv2RuleCheckInnerHtml()}</div>`;
+}
+function ucv2DrawRuleCheckRows() {
+  document.querySelectorAll('.ucv2-rulecheck').forEach((box) => { box.innerHTML = ucv2RuleCheckInnerHtml(); });
+}
+function ucv2ResetRuleCheck() {
+  ucv2RuleCheck = null;
+  ucv2DrawRuleCheckRows();
+}
+// Mods that were updated or added, but whose new details (version, file) Vortex never confirmed. A mod that failed has its
+// own line among the problems.
+function ucv2UnconfirmedDetailsLine(result) {
+  const names = [...(result.updatedResults || []), ...(result.addedResults || [])]
+    .filter((r) => r && r.ok !== false && r.attributesRefreshed === false).map((r) => r.name);
+  if (names.length === 0) return '';
+  const list = names.slice(0, 8).join(', ') + (names.length > 8 ? `, and ${names.length - 8} more` : '');
+  return `Vortex didn't confirm the new details (such as the version) for: ${list}. Check ${names.length === 1 ? 'this mod' : 'these mods'} in Vortex.`;
+}
+const ucv2RuleWarningHtml = (text) => `<p style="color:var(--warning)">⚠️ ${escHtmlUcv2(text)}</p>`;
+function ucv2RuleCheckAnswerHtml(answer) {
+  if (!answer || !answer.ok || !answer.summary) return ucv2RuleWarningHtml((answer && answer.error) || "Couldn't check the rules.");
+  const s = answer.summary;
+  const changed = answer.changed ? ucv2RuleWarningHtml(UCV2_RULES_CHANGED_LINE) : '';
+  if (answer.applied) return `<p>${escHtmlUcv2(ucv2RuleTidyCounts(s, 'did'))}</p>${ucv2RuleTidyWhichHtml(s)}${ucv2RuleKeptHtml(s)}`;
+  if (s.total > 0) {
+    return `${changed}<p>${escHtmlUcv2(ucv2RuleTidyCounts(s, 'will'))}</p>${ucv2RuleTidyWhichHtml(s)}${ucv2RuleKeptHtml(s)}`
+      + '<div class="row-actions" style="margin-top:8px"><button type="button" class="btn btn--primary btn--small" data-ucv2-rulecheck="clean">Clean up the rules</button></div>';
+  }
+  return `<p class="muted">The collection's rules match its list of mods.</p>${ucv2RuleKeptHtml(s)}`;
+}
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('[data-ucv2-rulecheck]');
+  if (!btn || !ucv2ActiveReviewModId) return;
+  const apply = btn.dataset.ucv2Rulecheck === 'clean';
+  const before = ucv2RuleCheckState();
+  if ((before && before.busy) || (apply && ucv2RuleCleanRunning)) return;
+  const st = {
+    collectionModId: ucv2ActiveReviewModId, busy: true, checkId: null,
+    html: `<p class="muted">${apply ? 'Cleaning up the rules…' : 'Checking the rules…'}</p>`,
+  };
+  ucv2RuleCheck = st;
+  if (apply) ucv2RuleCleanRunning = true;
+  ucv2DrawRuleCheckRows();
+  try {
+    const answer = await ucv2Api('POST', '/api/update-collection-v2/rules-check', {
+      collectionModId: st.collectionModId, apply, ...(apply && before ? { checkId: before.checkId } : {}),
+    });
+    st.html = ucv2RuleCheckAnswerHtml(answer);
+    st.checkId = (answer && answer.checkId) || null;
+  } catch (err) {
+    // An error without a status is no answer at all: the browser's own words are never shown.
+    st.html = ucv2RuleWarningHtml(err && err.status && err.message ? err.message
+      : (apply ? UCV2_RULES_CLEAN_UNKNOWN_LINE : "Couldn't check the rules."));
+  } finally {
+    st.busy = false;
+    if (apply) ucv2RuleCleanRunning = false;
+    if (ucv2RuleCheck === st) ucv2DrawRuleCheckRows();
+  }
+});
+
 // ucv2ThemedCycleMessage moved to deploy-panel.js as themedCycleMessage (2026-09-14, "the same
 // Deploy step on every Done screen") -- the logic was already tool-agnostic (used here for the
 // retry-pass guard's own 'cycle-detected' code, right below, AND by ucv2DeployAll's own
@@ -2859,6 +3492,12 @@ const UCV2_CONTINUE_UPDATE_BUSY_LABEL = 'Trying again…';
 let ucv2LastApplyResult = null;
 let ucv2LastApplyWasOptional = false;
 const UCV2_VORTEX_QUIET_LINE ='Vortex stopped answering for a while during this update.';
+// Why a removed mod's download was left in place (lib/removed-mod-downloads.js).
+const UCV2_DOWNLOAD_KEPT = {
+  'in-use': 'Download kept: another mod or collection uses it.',
+  unproven: 'Download kept: could not confirm it belongs to this mod.',
+  unchecked: 'Download kept: could not check if anything else uses it.',
+};
 // One line, only when a removal did not finish (a success gets no note).
 function ucv2RemovalsLine(n) { return n > 0 ? `${n} removal${n === 1 ? '' : 's'} did not finish.` : ''; }
 const UCV2_DEPLOY_TITLE_DONE = '🚀 Update complete — one step left';
@@ -2872,7 +3511,7 @@ let ucv2ApplyResultHasProblems = false;
 // The result card only lists problems that are still true (2026-10-24). Before it is drawn, each failed Update / Add mod, each mod
 // that could not be set back to Disabled and each failed collection rule is checked against Vortex as it is now (one read, read
 // only). Fixed ones are marked done; if Vortex does not answer the line says it could not check instead of asserting.
-const UCV2_COULDNT_CHECK_TEXT = "Couldn't check whether this is still a problem -- Vortex didn't answer.";
+const UCV2_COULDNT_CHECK_TEXT = "Couldn't check whether this is still a problem. Vortex didn't answer.";
 async function ucv2RecheckResult(result, collectionModId) {
   if (!result || !collectionModId) return result;
   const items = []; const byId = new Map();
@@ -2908,6 +3547,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   $ucv2('ucv2ApplyResultTitle').textContent = review ? `${review.collectionName} — ${ucv2RevisionLabel()}` : 'Update applied';
   ucv2SetScreenHeadThumb('ucv2ApplyResultThumb', review?.pictureUrl);
   ucv2GoScreen('ucv2ScreenApplyResult');
+  ucv2ShowBeforeDeployCard(result);
   // Reset the success banner + deploy-result box back to their fresh-apply defaults -- a prior
   // apply pass on this same screen (e.g. the main apply, then an optional-mods pass) may have
   // already rewritten the banner to "Deploy complete" via ucv2ShowDeployComplete, or left an error
@@ -2915,6 +3555,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   $ucv2('ucv2ApplyResultSuccessBanner').innerHTML = '<div class="callout__title">🎉 Collection Updated Successfully!</div>'
     + '<div class="callout__body">After you deploy, please verify in Vortex that all mods and plugins are enabled, make any final adjustments, and enjoy your update!</div>';
   $ucv2('ucv2DeployResult').classList.add('hidden');
+  ucv2ShowResultExternalNote();
   $ucv2('ucv2ApplyResultSuccessBanner').classList.remove('hidden');
   // The Optional Mods Gate itself only appears once Deploy genuinely succeeds (2026-08-28,
   // director's own catch -- it was showing right alongside the "Deploy your mods to finish"
@@ -2929,6 +3570,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   const allRemovedOk = result.removedResults.every((r) => r.ok !== false);
   const allAddedOk = (result.addedResults || []).every((r) => r.ok !== false);
   const allDisabledOk = (result.disabledResults || []).every((r) => r.ok !== false);
+  const allLinksOk = (result.unconfirmedLinks || []).length === 0;
   const allRulesOk = !result.modRulesResult || (!result.modRulesResult.error && (result.modRulesResult.modsChanged || []).every((m) => m.ok !== false));
   const allDependencyBreaksOk = (result.dependencyBreakResults || []).every((r) => r.ok !== false);
   const allArchiveDeletesOk = (result.deletedArchiveResults || []).every((r) => r.ok !== false);
@@ -2936,7 +3578,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   const allRemovedMembershipOk = !result.removedMembershipCleanup || result.removedMembershipCleanup.ok !== false;
   const allUpdatedMembershipOk = !result.updatedMembershipRefresh || result.updatedMembershipRefresh.ok !== false;
   const allOk = allUpdatedOk && allRemovedOk && allAddedOk && allDisabledOk && allRulesOk && allDependencyBreaksOk
-    && allArchiveDeletesOk && allCollectionAttributesOk && allRemovedMembershipOk && allUpdatedMembershipOk;
+    && allLinksOk && allArchiveDeletesOk && allCollectionAttributesOk && allRemovedMembershipOk && allUpdatedMembershipOk;
 
   // Named up front (2026-08-21) -- "Applied with some problems" used to make you scan every section
   // below for a stray ✗ to find out what actually went wrong. Every real failure across every
@@ -2975,6 +3617,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
     .forEach((x) => pushProblem('Remove', x.name, resolveProblemMessage(x)));
   (result.addedResults || []).filter((x) => x.ok === false)
     .forEach((x) => pushProblem('Add', x.name, x.error, x.modId ? { kind: 'mod', modId: x.modId } : null, x.code));
+  (result.unconfirmedLinks || []).forEach((x) => pushProblem('Link new download', x.name, null));
   (result.disabledResults || []).filter((x) => x.ok === false)
     .forEach((x) => pushProblem('Keep disabled', x.name, x.error));
   (result.dependencyBreakResults || []).filter((x) => x.ok === false)
@@ -3028,13 +3671,25 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
     }
   });
 
+  // A file listed more than once with different choices: a notice only, never counted as a problem.
+  const choiceNoteLines = (result.choiceNotes || []).map((n) => {
+    const shown = Array.isArray(n.labels) && n.labels.length > 1 ? ` (${n.labels.map(escHtmlUcv2).join(', then ')})` : '';
+    return `<strong>${escHtmlUcv2(n.name)}</strong> was listed ${n.count === 2 ? 'twice' : n.count + ' times'} with different choices${shown}. The last one was used${n.reinstalled ? ' (the installed copy was removed and installed again with those choices)' : ''}.`;
+  });
   const summaryNotes = [];
   let summaryIsPartial = false;
   let continueUpdateButton = false;
-  if (!result.collectionJsonUpdated && result.coreApplyClean === false) {
+  if (result.coreApplyClean === false) {
+    // The local collection.json is replaced even when the run had errors (2026-11-23), so this note is no
+    // longer about the file: it says where the collection stands and what is still open.
     summaryIsPartial = true;
     const onlyPendingDependencyWarnings = problems.length > 0 && problems.every((p) => p.label === 'Dependency warning');
     summaryNotes.push(onlyPendingDependencyWarnings ? UCV2_CONTINUE_UPDATE_AUTO_NOTE : UCV2_CONTINUE_UPDATE_NOTE);
+    const open = Array.isArray(result.unfinished) ? result.unfinished : [];
+    if (result.collectionJsonUpdated && result.newRevisionNumber != null && open.length > 0) {
+      const names = open.slice(0, 8).map((u) => escHtmlUcv2(u.name)).join(', ') + (open.length > 8 ? `, and ${open.length - 8} more` : '');
+      summaryNotes.unshift(`The collection is now at revision ${escHtmlUcv2(result.newRevisionNumber)}. ${open.length} ${open.length === 1 ? 'thing' : 'things'} still ${open.length === 1 ? 'needs' : 'need'} attention: ${names}.`);
+    }
     continueUpdateButton = true;
   } else if (!result.collectionJsonUpdated) {
     summaryIsPartial = true;
@@ -3075,6 +3730,8 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   }
 
   const parts = [];
+  const detailsLine = ucv2UnconfirmedDetailsLine(result);
+  if (detailsLine) parts.push(`<p style="color:var(--warning);margin-top:14px">⚠️ ${escHtmlUcv2(detailsLine)}</p>`);
   // No more automatic deploy here (2026-08-27, director's own architecture call) -- this apply only
   // ever extracted/registered/ruled mods; it never touches Data/ or creates hardlinks/symlinks
   // itself. See ucv2DeployAll below for the real, explicit "Deploy" step this screen now offers
@@ -3092,6 +3749,32 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
       + 'Want to tweak anything -- swap a mod, change a rule? Head over to the <strong>Workshop</strong> tab in Vortex to edit it there.'
       + '</div>');
   }
+  // Removed mods whose download was left in place although "also delete the archive" was on: a notice,
+  // one row per mod, never counted as a problem.
+  if (Array.isArray(result.keptArchiveResults) && result.keptArchiveResults.length > 0) {
+    parts.push('<div class="callout callout--info" style="margin-top:14px">'
+      + '<div class="callout__title">ℹ️ Some downloads were kept</div>'
+      + `<ul style="margin:0;padding-left:20px">${result.keptArchiveResults.map((k) => `<li><strong>${escHtmlUcv2(k.name)}</strong> — ${escHtmlUcv2(UCV2_DOWNLOAD_KEPT[k.reason] || UCV2_DOWNLOAD_KEPT.unchecked)}</li>`).join('')}</ul>`
+      + '</div>');
+  }
+  if (choiceNoteLines.length > 0) {
+    parts.push('<div class="callout callout--info" style="margin-top:14px">'
+      + '<div class="callout__title">ℹ️ Listed more than once with different choices</div>'
+      + `<ul style="margin:0;padding-left:20px">${choiceNoteLines.map((n) => `<li>${n}</li>`).join('')}</ul>`
+      + '</div>');
+  }
+  // The collection's rules were tidied against the new collection.json (said only when something was done or went wrong).
+  if (result.ruleTidy) {
+    const rt = result.ruleTidy;
+    if (rt.ok === false) {
+      parts.push(`<p style="color:var(--warning);margin-top:14px">⚠️ ${escHtmlUcv2(rt.error || "Couldn't tidy the collection's rules.")}</p>`);
+    } else if (rt.applied && rt.summary && rt.summary.total > 0) {
+      parts.push('<div class="callout callout--info" style="margin-top:14px">'
+        + '<div class="callout__title">ℹ️ The collection\'s rules were tidied</div>'
+        + `<div class="callout__body">${escHtmlUcv2(ucv2RuleTidyCounts(rt.summary, 'did'))}${ucv2RuleTidyWhichHtml(rt.summary)}${ucv2RuleKeptHtml(rt.summary)}</div></div>`);
+    }
+  }
+  parts.push(ucv2RuleCheckRowHtml());
   if (extractionNotes.length > 0) {
     parts.push('<div class="callout callout--info" style="margin-top:14px">'
       + '<div class="callout__title">📄 Heads up: one of the files in a package couldn\'t be extracted</div>'
@@ -3128,6 +3811,8 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   $ucv2('ucv2ApplyResultStats').innerHTML = statCards.map((s) => `<div class="merge-stat"><div class="merge-stat__n">${s.n}</div><div class="merge-stat__l">${escHtmlUcv2(s.label)}</div></div>`).join('');
   $ucv2('ucv2ApplyResultList').innerHTML = parts.join('');
   ucv2UpdateDeployBanner();
+  // The same result drawn again while its deploy is still blocked by a rule cycle keeps that box, never a fresh Deploy.
+  if (ucv2CycleBlockedMessage) ucv2ShowDeployResult('error', ucv2CycleBlockedMessage, true);
   window.scrollTo(0, 0);
 }
 
@@ -3164,6 +3849,7 @@ async function ucv2StartOptionalApply(mods) {
   ucv2LastOptionalApplyMods = mods;
   ucv2HideCriticalError();
   const r = ucv2CurrentReview;
+  const view = ucv2ApplyView(true, ucv2BuildOptionalApplyRows(mods), `Applying optional updates to ${r.collectionName} — Rev ${r.newRevisionNumber ?? '?'}`);
   try {
     // 202 with an empty body as soon as basic validation + the single-apply-at-a-time guard clear
     // (2026-08-31, same fix ucv2ConfirmApply's own comment already explains for the main flow --
@@ -3179,17 +3865,13 @@ async function ucv2StartOptionalApply(mods) {
       targetRevisionNumber: r.newRevisionNumber,
       fomodPicks: ucv2FomodPicks,
       ignoreFomodValidationModIds: [...ucv2IgnoreFomodValidationModIds],
+      view,
     });
   } catch (e) {
     ucv2HandleError(e, () => ucv2StartOptionalApply(mods));
     return;
   }
-  ucv2RenderApplyProgressScreen(ucv2BuildOptionalApplyRows(mods), `Applying optional updates to ${r.collectionName} — Rev ${r.newRevisionNumber ?? '?'}`, r.pictureUrl);
-  if (ucv2ApplyEventSource) ucv2ApplyEventSource.close();
-  const es = new EventSource('/api/update-collection-v2/apply/events');
-  ucv2ApplyEventSource = es;
-  es.onmessage = (msg) => ucv2HandleApplyEvent(JSON.parse(msg.data));
-  ucv2StartApplyStallPolling();
+  ucv2ShowRunningApply(view);
 }
 
 $ucv2('ucv2OptionalNoThanksBtn').addEventListener('click', ucv2CancelReview);
@@ -3240,12 +3922,13 @@ function ucv2SyncOptionalCheckboxes() {
 function ucv2RenderOptionalInstallsScreen() {
   ucv2OptionalFlowActive = true;
   const mods = ucv2CurrentReview?.optionalMods || [];
-  // Every mod starts checked -- matches the mockup's own real default (2 of 3 pre-checked isn't a
+  // A mod Vortex has marked "not picked" starts unticked (review.notPickedOptional). The others start checked -- matches the mockup's own real default (2 of 3 pre-checked isn't a
   // real rule, just that mockup's own hand-picked demo state; the honest real default here is "every
   // real optional mod is checked," same "select all by default" convention this screen's own header
   // checkbox and Removed/Update-Collection's other checkbox lists already follow for their own
   // default-safe choice).
-  ucv2OptionalPickedModIds = new Set(mods.map(ucv2OptionalModId));
+  const notPicked = new Set(ucv2CurrentReview?.notPickedOptional || []);
+  ucv2OptionalPickedModIds = new Set(mods.map(ucv2OptionalModId).filter((id) => !notPicked.has(id)));
   ucv2SetScreenHeadThumb('ucv2OptionalInstallsThumb', ucv2CurrentReview?.pictureUrl);
   $ucv2('ucv2OptionalInstallsTableBody').innerHTML = mods.map(ucv2OptionalRowHtml).join('');
   ucv2UpdateOptionalCount();
@@ -3293,9 +3976,77 @@ $ucv2('ucv2OptionalFinishBtn').addEventListener('click', () => {
 // Missing Masters' own mmDeployAll (web/public/missing-masters-app.js) already establishes for the
 // identical problem -- not a new pattern, mirrored directly rather than inventing a second one.
 let ucv2DeployInFlight = false;
+// The rule-cycle message of the result screen's last deploy while it still stands (null otherwise).
+let ucv2CycleBlockedMessage = null;
+let ucv2CycleCheckBusy = false;
+// A failed deploy is on screen: watch for the person deploying in Vortex instead.
+let ucv2DeployFailedShowing = false;
 // Set by ucv2RenderApplyResult, read by ucv2ShowDeployComplete -- see that render function's own
 // comment for why the Optional Mods Gate waits for a real deploy success instead of showing here.
 let ucv2ApplyResultIsOptionalPass = false;
+
+// "Before you deploy in Vortex" card (2026-11-21; words and pure parts in update-collection-v2-before-deploy.js).
+// Always on this screen after an update that changed a mod, before and after Deploy. While the screen shows, a light
+// check (about every 3 s, one request at a time, backing off when Vortex is slow or closed, never asked while a deploy
+// from this screen is running) reads Vortex's own "External Changes is open" fact and only swaps the heading line.
+let ucv2BeforeDeployPoller = null;
+let ucv2BeforeDeployState = null; // { result, pending }
+function ucv2DrawBeforeDeployCard() {
+  const box = $ucv2('ucv2BeforeDeploy');
+  const s = ucv2BeforeDeployState;
+  if (!s) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  const canOpenHelp = typeof window.openHelpTopic === 'function'; // the Help page's hook; no dead link until it exists
+  box.innerHTML = ucv2BdRenderCard({ pending: s.pending, prediction: s.result && s.result.externalChangesPrediction, canOpenHelp });
+  box.classList.remove('hidden');
+  const more = $ucv2('ucv2BeforeDeployMore');
+  if (more) more.addEventListener('click', (e) => { e.preventDefault(); window.openHelpTopic('external-changes'); });
+}
+function ucv2StopBeforeDeployCard() {
+  ucv2DeployFailedShowing = false;
+  if (ucv2BeforeDeployPoller) ucv2BeforeDeployPoller.stop();
+  ucv2BeforeDeployState = null;
+}
+function ucv2ShowBeforeDeployCard(result) {
+  ucv2StopBeforeDeployCard();
+  if (!ucv2BdShouldShow(result)) { ucv2DrawBeforeDeployCard(); return; }
+  ucv2BeforeDeployState = { result, pending: false };
+  ucv2DrawBeforeDeployCard();
+  ucv2StartDeployPoller();
+}
+// One light poll for both jobs (about every 3 s, up to 15 s apart when Vortex is slow or closed): the card's External
+// Changes heading, and "was it deployed in Vortex?" after a failed deploy. It asks nothing while the result screen or
+// the browser tab is out of sight, and stops when the screen is left or the deploy is done.
+function ucv2StartDeployPoller() {
+  if (!ucv2BeforeDeployPoller) {
+    ucv2BeforeDeployPoller = ucv2BdCreatePoller({
+      api: (m, p) => ucv2Api(m, p),
+      deployInFlight: () => ucv2DeployInFlight,
+      paused: () => document.hidden || ucv2ResultScreenOutOfSight(),
+      onProgress: (progress) => ucv2NoticeDeployElsewhere(progress),
+      onPending: (pending) => {
+        if (!ucv2BeforeDeployState || ucv2BeforeDeployState.pending === pending) return;
+        ucv2BeforeDeployState.pending = pending;
+        ucv2DrawBeforeDeployCard();
+      },
+      log: (msg) => console.warn('[before-you-deploy] ' + msg),
+      setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), now: () => Date.now(),
+    });
+  }
+  ucv2BeforeDeployPoller.start();
+}
+function ucv2ResultScreenOutOfSight() {
+  return $ucv2('ucv2ScreenApplyResult').getClientRects().length === 0;
+}
+function ucv2WatchForDeployElsewhere() {
+  ucv2DeployFailedShowing = true;
+  ucv2StartDeployPoller();
+}
+function ucv2NoticeDeployElsewhere(progress) {
+  if (!ucv2DeployFailedShowing || ucv2DeployInFlight || ucv2CycleCheckBusy || !ucv2DeployedElsewhere(progress)) return;
+  ucv2DeployFailedShowing = false;
+  $ucv2('ucv2DeployResult').classList.add('hidden'); // the failed box and its button go at once
+  ucv2ShowDeployedOutcome();
+}
 
 // Shown once, right after a real apply finishes (every apply now needs a deploy, unlike the old
 // conditional-on-plugin-change design) -- hidden again while a deploy is actually running so its own
@@ -3309,25 +4060,18 @@ function ucv2UpdateDeployBanner() {
   $ucv2('ucv2ApplyResultBackBtn').disabled = ucv2DeployInFlight;
 }
 
-// Used by ucv2StartApplyStallPolling below (the Apply-progress screen's own separate stall poller --
-// unrelated to the Deploy panel's own polling, which now runs entirely through deploy-panel.js's
-// shared startDeploy). Just an alias onto that file's own DEPLOY_STALL_THRESHOLD_TICKS so the two
+// Used by the Deploy panel's own tick-count fallback; its polling runs through deploy-panel.js's
+// shared startDeploy. Just an alias onto that file's own DEPLOY_STALL_THRESHOLD_TICKS so the two
 // don't drift -- deploy-panel.js loads before this file in index.html. 15 ticks (the poll runs once
 // per second) -- long enough that a normal, briefly-slow response never trips it, short enough that
 // the director isn't left wondering for a full minute before getting a nudge to go check Vortex. Now
 // only a FALLBACK -- see deploy-panel.js's own deployStallMessage for the real, bridge-reported
 // signal that fires immediately instead of waiting this out.
 const UCV2_DEPLOY_STALL_THRESHOLD_TICKS = DEPLOY_STALL_THRESHOLD_TICKS;
-// Shared by both Deploy's own tick-count fallback and Apply's own SSE-quiet fallback below --
-// renamed from the old DEPLOY-only name (2026-08-29) once Apply started using it too.
 const UCV2_STALL_HINT_DEFAULT = '⚠️ Vortex is taking longer than usual to apply this update. Please be patient while it finishes.';
 
 // ucv2DeployStallMessage moved to deploy-panel.js as deployStallMessage (2026-09-14, "the same
-// Deploy step on every Done screen") -- still used directly below by ucv2StartApplyStallPolling
-// (the Apply-progress screen's own separate poll, reading the same shared /api/deploy/all/progress
-// purely for its externalChangesPending/blockingDialogs fields).
-// Shared DOM update for both screens' own stall-hint element -- Deploy and Apply each keep their own
-// thin wrapper below (own element id) rather than callers passing an id around everywhere.
+// Deploy step on every Done screen").
 function ucv2UpdateStallHint(elementId, show, message) {
   const el = $ucv2(elementId);
   el.innerHTML = message || UCV2_STALL_HINT_DEFAULT;
@@ -3336,49 +4080,17 @@ function ucv2UpdateStallHint(elementId, show, message) {
 function ucv2UpdateDeployStallHint(show, message) {
   ucv2UpdateStallHint('ucv2DeployStallHint', show, message);
 }
-// Same sentence the server sends as the phase text (VORTEX_BUSY_PHASE_TEXT in the runner).
-const UCV2_APPLY_BUSY_TEXT = 'Vortex is taking longer than usual to apply this update. Please be patient while it finishes.';
-
-// Apply/Install's own "taking longer than usual" hint (2026-08-29; reworked 2026-10-23). Apply's real progress
-// arrives via the /apply/events SSE stream (ucv2HandleApplyEvent below). This timer only watches the stream for
-// silence -- it never asks Vortex anything (an apply does not deploy, so there is no deploy progress to read).
-let ucv2ApplyPollTimer = null;
-let ucv2ApplyPollStopped = true;
-let ucv2ApplyLastEventAt = 0;
-function ucv2StopApplyStallPolling() {
-  ucv2ApplyPollStopped = true;
-  if (ucv2ApplyPollTimer) {
-    clearTimeout(ucv2ApplyPollTimer);
-    ucv2ApplyPollTimer = null;
-  }
-}
-function ucv2StartApplyStallPolling() {
-  ucv2ApplyLastEventAt = Date.now();
-  ucv2ApplyPollStopped = false;
-  // No request to Vortex here at all (2026-10-23, director: "nothing should check deploy unless we are
-  // actually deploying"). An apply never starts a deploy, so there is nothing for GET /mods/deploy-all/progress
-  // to report, and each extra request landed on a Vortex that could not answer. The hint is judged purely
-  // from the page's own clock: no new /apply/events frame for UCV2_DEPLOY_STALL_THRESHOLD_TICKS seconds.
-  const tick = () => {
-    if (ucv2ApplyPollStopped) return;
-    const quietMs = Date.now() - ucv2ApplyLastEventAt;
-    // The sentence goes in the activity line itself (one place). If the server already sent it as the
-    // phase text, it is already showing and nothing more is drawn.
-    if (quietMs >= UCV2_DEPLOY_STALL_THRESHOLD_TICKS * 1000) {
-      const phaseEl = $ucv2('ucv2ApplyProgressPhaseText');
-      if (phaseEl.textContent !== UCV2_APPLY_BUSY_TEXT) phaseEl.textContent = UCV2_APPLY_BUSY_TEXT;
-    }
-    ucv2ApplyPollTimer = setTimeout(tick, UCV2_APPLY_POLL_BASE_MS);
-  };
-  ucv2ApplyPollTimer = setTimeout(tick, UCV2_APPLY_POLL_BASE_MS);
-}
-
 // Deploy success (2026-08-28, director's own flow call) -- replaces the top success banner's own
 // content in place rather than showing a second, separate "deploy complete" callout further down
 // the screen. The "Update complete -- one step left" banner is permanently hidden here too (not
 // just toggled off for the duration of the poll via ucv2UpdateDeployBanner) -- once a deploy has
 // actually succeeded there's no "one step left" left to prompt for.
 function ucv2ShowDeployComplete() {
+  // The deploy finished, so the "Before you deploy in Vortex" card has nothing left to say: hide it and stop its light poll.
+  // (Not done on a failed deploy -- ucv2ShowDeployResult leaves it showing. A fresh render of this screen brings it back with
+  // the "not deployed yet" banner, so card and banner always agree.)
+  ucv2StopBeforeDeployCard();
+  ucv2DrawBeforeDeployCard();
   if (ucv2ApplyResultHasProblems) {
     // The amber block above is still the headline: no "All Set" next to unresolved problems.
     $ucv2('ucv2DeployPending').classList.add('hidden');
@@ -3397,12 +4109,13 @@ function ucv2ShowDeployComplete() {
   $ucv2('ucv2ApplyResultSuccessBanner').innerHTML = '<div class="callout__title">🎉 All Set — It\'s Game Time!</div>'
     + '<div class="callout__body">Your collection has been updated and deployed. Your game is ready to launch!</div>';
   $ucv2('ucv2DeployPending').classList.add('hidden');
+  $ucv2('ucv2DeployResult').classList.add('hidden');
   // Only now -- not at the top of ucv2RenderApplyResult -- since offering optional mods before the
   // just-applied update is even deployed to the game reads as a step out of order.
   ucv2RenderOptionalGateBlock(ucv2ApplyResultIsOptionalPass);
 }
 
-function ucv2ShowDeployResult(kind, message, noRetry) {
+function ucv2ShowDeployResult(kind, message, cycle) {
   // Real bug, director-caught live via screenshot (2026-09-01): the "Update complete -- one step
   // left" banner (ucv2DeployPending) was only ever hidden on the SUCCESS path
   // (ucv2ShowDeployComplete) -- a failed/cycle-blocked deploy left it showing right alongside this
@@ -3424,27 +4137,67 @@ function ucv2ShowDeployResult(kind, message, noRetry) {
     return;
   }
   box.innerHTML = `<div class="callout__title">⚠️ Deploy didn't confirm success</div><p>${escHtmlUcv2(message || "Vortex didn't confirm the deploy completed. You can try again from here, or open Vortex and click Deploy Mods directly.")}</p>`;
-  // noRetry (2026-09-01, director's own explicit correction, live-caught): a real rule cycle came
-  // right back on a Retry Deploy click even though that path never re-touches rules at all --
-  // confirming this isn't something a same-tool retry can ever fix. Offering "Retry Deploy" for
-  // THIS specific failure just repeats a doomed action; the real fix has to happen in Vortex.
-  if (!noRetry) {
-    const retry = document.createElement('button');
-    retry.className = 'btn btn--primary btn--small';
-    retry.textContent = 'Retry Deploy';
-    retry.addEventListener('click', () => ucv2DeployAll());
-    const row = document.createElement('div');
-    row.className = 'row-actions';
-    row.appendChild(retry);
-    box.appendChild(row);
+  // A rule cycle keeps the button, but it looks before it deploys: a bare retry ran straight into the same cycle
+  // (director, 2026-09-01), so ucv2RetryAfterCycle deploys only once the cycle is gone.
+  ucv2CycleBlockedMessage = cycle ? message : null;
+  const retry = document.createElement('button');
+  retry.className = 'btn btn--primary btn--small';
+  retry.textContent = 'Retry Deploy';
+  retry.addEventListener('click', () => (cycle ? ucv2RetryAfterCycle(retry) : ucv2DeployAll()));
+  const row = document.createElement('div');
+  row.className = 'row-actions';
+  row.appendChild(retry);
+  box.appendChild(row);
+  ucv2WatchForDeployElsewhere();
+  return retry;
+}
+
+function ucv2CycleCheckDeps() {
+  return { api: (m, p) => ucv2Api(m, p), sleep: (ms) => new Promise((r) => setTimeout(r, ms)), now: () => Date.now() };
+}
+// Vortex closed, or this tool's own server gone: the same pop-ups a Deploy press would show.
+function ucv2ReportCycleCheckError(error, retryFn) {
+  if (error && (error.status === 409 || (window.isServerUnreachableError && window.isServerUnreachableError(error)))) ucv2HandleError(error, retryFn);
+}
+// Retry Deploy after a rule cycle. Reads Vortex's rules first and writes nothing. Still a cycle: the same message
+// again, no deploy. Gone: a plain deploy (never the one-time rules pass, which could bring the cycle back). Could not
+// look: say so, no deploy.
+async function ucv2RetryAfterCycle(button) {
+  if (ucv2CycleCheckBusy || ucv2DeployInFlight) return;
+  ucv2CycleCheckBusy = true;
+  const reviewed = ucv2ActiveReviewModId;
+  const message = ucv2CycleBlockedMessage;
+  button.disabled = true;
+  button.textContent = UCV2_CYCLE_CHECK_BUSY_LABEL;
+  const check = await ucv2CheckForCycle(ucv2CycleCheckDeps());
+  ucv2CycleCheckBusy = false;
+  // The screen was left (or another review started) while it looked: nothing is deployed.
+  if (ucv2ActiveReviewModId !== reviewed || ucv2CycleBlockedMessage !== message || ucv2ResultScreenOutOfSight()) {
+    button.disabled = false;
+    button.textContent = 'Retry Deploy';
+    return;
+  }
+  if (check.state === 'clear') {
+    ucv2CycleBlockedMessage = null;
+    ucv2DeployAll({ noRulesPass: true });
+    return;
+  }
+  const again = ucv2ShowDeployResult('error', message, true);
+  if (check.state === 'unknown') {
+    const line = document.createElement('p');
+    line.style.color = 'var(--warning)';
+    line.textContent = `⚠️ ${UCV2_COULDNT_CHECK_TEXT}`;
+    $ucv2('ucv2DeployResult').insertBefore(line, again.parentNode);
+    ucv2ReportCycleCheckError(check.error, () => ucv2RetryAfterCycle(again));
   }
 }
 
 // Real progress, polled from Vortex's own deploy status -- not a fake animation. A deploy on a large
 // setup is genuinely slow (minutes), matching this project's own standing rule that a real action
 // shows itself happening rather than freezing behind a static label.
-async function ucv2DeployAll() {
+async function ucv2DeployAll(options) {
   ucv2DeployInFlight = true;
+  ucv2DeployFailedShowing = false;
   $ucv2('ucv2DeployResult').classList.add('hidden');
   ucv2UpdateDeployBanner(); // hides the "one step left" banner while its own action is running
   $ucv2('ucv2DeployProgress').classList.remove('hidden');
@@ -3468,7 +4221,7 @@ async function ucv2DeployAll() {
   // mod's file set by re-triggering part of its install. Skip it entirely once it's already run once
   // for this review -- Retry Deploy from here on is a pure deploy, exactly like clicking Deploy Mods
   // directly in Vortex.
-  if (ucv2ActiveReviewModId && !ucv2GapsFixedForActiveReview) {
+  if (!(options && options.noRulesPass) && ucv2ActiveReviewModId && !ucv2GapsFixedForActiveReview) {
     try {
       const gapsResult = await ucv2Api('POST', '/api/update-collection-v2/fix-collection-gaps', { collectionModId: ucv2ActiveReviewModId });
       // Drop whatever this call just associated out of the STALE review snapshot's own optionalMods
@@ -3510,12 +4263,15 @@ async function ucv2DeployAll() {
       ucv2UpdateDeployBanner();
     },
     onTick: (progress) => {
+      if (ucv2BeforeDeployPoller) ucv2BeforeDeployPoller.feed(progress); // the deploy's own poll feeds the card; no second request
       if (progress && typeof progress.percent === 'number') {
         $ucv2('ucv2DeployBar').style.width = `${Math.round(progress.percent)}%`;
       }
       if (progress && progress.text) $ucv2('ucv2DeployPhase').textContent = progress.text;
     },
-    onStall: (show, message) => ucv2UpdateDeployStallHint(show, message),
+    // No generic "Vortex is taking longer than usual" line during a deploy (a deploy is expected to be slow). Only the real
+    // fact message (Vortex is waiting on a window) still shows; no message means draw nothing, and no replacement text.
+    onStall: (show, message) => ucv2UpdateDeployStallHint(ucv2DeployStallShouldShow(show, message), message),
     onDone: (progress) => {
       ucv2DeployInFlight = false;
       $ucv2('ucv2DeployProgress').classList.add('hidden');
@@ -3532,11 +4288,79 @@ async function ucv2DeployAll() {
         // guard's.
         ucv2ShowDeployResult('error', themedCycleMessage(progress.error, progress.code, 'deploy-blocked-by-cycles'), progress.code === 'deploy-blocked-by-cycles');
       } else {
-        ucv2ShowDeployComplete();
-        ucv2QuickVerifyAfterDeploy();
+        ucv2ConfirmDeployThenShow();
       }
     },
   });
+}
+
+// Never claim "All Set" on the deploy call alone (2026-11-22): ask Vortex whether it still needs a deploy first.
+// Done = the green banner as before. Still needed, or no answer = an amber line, the "Before you deploy" card stays,
+// and Deploy can be pressed again.
+async function ucv2ConfirmDeployThenShow() {
+  ucv2DeployInFlight = true; // the light card poll stays quiet during the short check
+  $ucv2('ucv2DeployProgress').classList.remove('hidden');
+  $ucv2('ucv2DeployPhase').textContent = 'Checking that Vortex finished deploying…';
+  let check;
+  try {
+    check = await ucv2CheckDeployedState({ api: (m, p) => ucv2Api(m, p), sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+  } catch { check = { state: 'unknown', reason: '' }; }
+  ucv2DeployInFlight = false;
+  $ucv2('ucv2DeployProgress').classList.add('hidden');
+  ucv2UpdateDeployBanner();
+  if (check.state === 'done') { await ucv2ShowDeployedOutcome(); return; }
+  ucv2ShowDeployNotConfirmed(check);
+}
+
+// Vortex says nothing needs deploying (after a deploy from here, or one the person ran in Vortex).
+async function ucv2ShowDeployedOutcome() {
+  ucv2CycleBlockedMessage = null;
+  ucv2ListDeployFailure = null;
+  // One read of Vortex's notifications: a failed plugin sort (cyclic rules) is not an "All Set" even though the deploy ended.
+  let view = { cycle: false, cycleDetail: '', others: [] };
+  try { view = ucv2NotificationsView(await ucv2ReadDeployNotifications({ api: (m, p) => ucv2Api(m, p) })); } catch { /* nothing shown */ }
+  if (view.cycle) {
+    ucv2ShowPluginSortFailed(view);
+    ucv2QuickVerifyAfterDeploy();
+    return;
+  }
+  ucv2ShowDeployComplete();
+  if (view.others.length) {
+    const box = $ucv2('ucv2DeployResult');
+    if (box.classList.contains('hidden')) { box.classList.remove('hidden'); box.className = ''; }
+    box.innerHTML += ucv2AlsoShowsHtml(view.others);
+  }
+  ucv2QuickVerifyAfterDeploy();
+}
+
+// The deploy finished but Vortex could not sort the plugins (a loop in the plugin rules): amber line, no green banner,
+// no Deploy again (a second deploy cannot fix a rule loop). The "Before you deploy" card is done, so it goes as after a good deploy.
+function ucv2ShowPluginSortFailed(view) {
+  ucv2StopBeforeDeployCard();
+  ucv2DrawBeforeDeployCard();
+  $ucv2('ucv2DeployPending').classList.add('hidden');
+  const box = $ucv2('ucv2DeployResult');
+  box.classList.remove('hidden');
+  box.className = '';
+  box.innerHTML = ucv2SortFailedHtml(view);
+}
+
+function ucv2ShowDeployNotConfirmed(check) {
+  // Card stays (the deploy is not done); the "one step left" banner gives way to this line and its own button.
+  $ucv2('ucv2DeployPending').classList.add('hidden');
+  const box = $ucv2('ucv2DeployResult');
+  box.classList.remove('hidden');
+  box.className = '';
+  box.innerHTML = ucv2DeployUncheckedHtml(check);
+  const again = document.createElement('button');
+  again.className = 'btn btn--primary btn--small';
+  again.textContent = UCV2_DEPLOY_AGAIN_LABEL;
+  again.addEventListener('click', () => ucv2DeployAll());
+  const row = document.createElement('div');
+  row.className = 'row-actions';
+  row.appendChild(again);
+  box.appendChild(row);
+  ucv2WatchForDeployElsewhere();
 }
 // Post-deploy quick reconciliation (2026-09-01, director's own explicit design) -- see
 // runner.quickVerifyAndFinalize's own header comment for the full "why". Fires automatically the

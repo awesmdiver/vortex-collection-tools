@@ -56,6 +56,11 @@ const UCV2_APPLY_PILL_STYLES = {
   enabled: { cls: 'status-pill--success' },
   failed: { cls: 'status-pill--critical' },
   skipped: { cls: 'status-pill--neutral' },
+  // How a finished row ends (update-collection-v2-apply-rows.js), in the Review table's own colors.
+  disabled: { cls: 'status-pill--disabled' },
+  ignored: { cls: 'status-pill--ignored' },
+  removed: { cls: 'status-pill--neutral' },
+  installed: { cls: 'status-pill--neutral' },
 };
 
 // label must already be caller-escaped (HTML-safe) -- this module has no DOM access in its Node

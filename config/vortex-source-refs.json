@@ -60,10 +60,10 @@
     {
       "repo": "Nexus-Mods/Vortex",
       "path": "src/renderer/src/extensions/mod_management/InstallManager.ts",
-      "lastVerifiedCommit": "17b21d75512ff4ce20dc913952a03c7b12fe7752",
-      "lastVerifiedDate": "2026-10-21T07:27:53Z",
+      "lastVerifiedCommit": "2c74570b9d8f616dfebb2c9b76bd0d84538bb573",
+      "lastVerifiedDate": "2026-11-18T13:17:41Z",
       "derivedInto": "lib/vortex-file-order.js (context/confirmation)",
-      "whatWeDerived": "confirms buildFileList(basePath) (~line 254, called from the real install path at ~line 1131) is what actually calls walk.ts's own walk() to build the 'modFiles' list ModFormatManager.cs's GetRequirements()/ScriptMatch iterate over -- `fileList.push(relPath)` (or `relPath + path.sep` for a directory) happens directly inside walk()'s own per-entry callback, confirming the callback's list-push really is synchronous within each directory's own readdir pass (not deferred), which is the load-bearing assumption behind lib/vortex-file-order.js's own 'batch siblings before recursion' ordering model."
+      "whatWeDerived": "confirms buildFileList(basePath) (~line 254, called from the real install path at ~line 1131) is what actually calls walk.ts's own walk() to build the 'modFiles' list ModFormatManager.cs's GetRequirements()/ScriptMatch iterate over -- `fileList.push(relPath)` (or `relPath + path.sep` for a directory) happens directly inside walk()'s own per-entry callback, confirming the callback's list-push really is synchronous within each directory's own readdir pass (not deferred), which is the load-bearing assumption behind lib/vortex-file-order.js's own 'batch siblings before recursion' ordering model. [Re-verified 2026-11-30, every commit since 17b21d75 and the combined diff: buildFileList() is unchanged line for line (still calls walk() on the extracted temp folder; walk.ts unchanged). The commits add installer details (previousAttributes, stagingFolder, archiveId, installId), rework stall/timeout tracking, add collection telemetry, and make Vortex install a variant instead of replacing a mod another installed collection uses; none touch the file list. Also compared with 2026-08-01, the other behaviour our code copies from this file without being listed here is unchanged: processMKDir (fomod-parser.js), queryContinue/isCritical/extractWithRetry (sevenzip.js), queryIgnoreDependent (update-collection-v2-runner.js), checkModVariantsExist (update-collection-v2-runner.js, vortex-bridge-client.js).]"
     },
     {
       "repo": "Nexus-Mods/fomod-installer",
@@ -140,10 +140,10 @@
     {
       "repo": "Nexus-Mods/Vortex",
       "path": "src/renderer/src/extensions/mod_management/util/testModReference.ts",
-      "lastVerifiedCommit": "8c086acda3cdfbe797497da5feaf8b014742e402",
-      "lastVerifiedDate": "2026-10-19T04:41:18Z",
-      "derivedInto": "lib/state-query-worker.js (scanAllCollections / ruleIdentityKeys)",
-      "whatWeDerived": "testRef()'s real matching precedence: a tag MISMATCH is not immediately fatal if a stricter identifying marker (fileMD5, then repo.modId+repo.fileId) is present -- it falls through instead of refusing. Directly explains a real, confirmed-live finding: the identical file had a DIFFERENT rule.reference.tag value in each of 3 collections referencing it (tag is a deterministic-but-PER-COLLECTION value, not a stable cross-collection identity key -- see deterministicReferenceTag.ts, not separately pinned here). ruleIdentityKeys() deliberately matches by fileMD5 then repo.modId+fileId only, never tag, mirroring this real precedence rather than the naive assumption that a matching tag would be reliable. [Re-verified 2026-10-23: upstream only added a perf index (referenceIndex/rulesByReference); testRef() precedence unchanged. Vortex now also matches a tag against mod.referenceTags (several tags per mod); we never match on tag, so no change.]"
+      "lastVerifiedCommit": "30e9c47d39ccb1420516d84e823ed0dacf3254b0",
+      "lastVerifiedDate": "2026-11-12T10:37:22Z",
+      "derivedInto": "lib/state-query-worker.js, lib/collection-runner.js, lib/vortex-sync/lib.js, lib/collection-rules-audit.js",
+      "whatWeDerived": "testRef()'s real matching precedence: a tag MISMATCH is not immediately fatal if a stricter identifying marker (fileMD5, then repo.modId+repo.fileId) is present -- it falls through instead of refusing. Directly explains a real, confirmed-live finding: the identical file had a DIFFERENT rule.reference.tag value in each of 3 collections referencing it (tag is a deterministic-but-PER-COLLECTION value, not a stable cross-collection identity key -- see deterministicReferenceTag.ts, not separately pinned here). ruleIdentityKeys() deliberately matches by fileMD5 then repo.modId+fileId only, never tag, mirroring this real precedence rather than the naive assumption that a matching tag would be reliable. [Re-verified 2026-10-23: upstream only added a perf index (referenceIndex/rulesByReference); testRef() precedence unchanged. Vortex now also matches a tag against mod.referenceTags (several tags per mod); we never match on tag, so no change.] [Re-verified 2026-11-30, both commits since 8c086acd only add helpers (downloadIdsByTag, lookupToModRef, completeModRef); testRef() unchanged by them. CORRECTION to the 2026-10-23 note: we DO match on tag, outside this file. testRef accepts any tag in attributes.referenceTags (Vortex 2.10.0 on) and our matchers read only referenceTag. Fixed 2026-11-30: vortex-sync/lib.js allTags/identityKeys/collectionsListing, collection-rules-audit.js, and every place that builds a matcher entry from an installed mod (scripts/test-extra-collection-tags.js); ruleIdentityKeys now has a tag key, compared only with the installed mod's own tags. Also checked, unchanged since 2026-08-01: idOnlyRef, isDependencyRule, referenceEqual, testRefByIdentifiers, modMatchesInstallSpec, coerceToSemver.ts, isFuzzyVersion.ts. rules-generator.js refMatchesEntry stays a deliberate simplification without tags.]"
     },
     {
       "repo": "Nexus-Mods/Vortex",
@@ -196,26 +196,34 @@
     {
       "repo": "Nexus-Mods/Vortex",
       "path": "src/renderer/src/extensions/health_check/utils/modRequirements/onDownloadRequirement.ts",
-      "lastVerifiedCommit": "b3eb160de964a17f0ae2582ec8b3169a2f963c69",
-      "lastVerifiedDate": "2026-09-30T08:32:14Z",
+      "lastVerifiedCommit": "1852bf7174fb316f19f9b85f7e82523070b1df4d",
+      "lastVerifiedDate": "2026-11-15T14:23:19Z",
       "derivedInto": "lib/nexus-mod-download.js",
-      "whatWeDerived": "Vortex's own real 'download this exact modId+fileId from Nexus' trigger: build an nxm://<domain>/mods/<modId>/files/<fileId> URL and emit a 'start-download' event. Confirms the modId+fileId (not a search/guess) is the correct identity to resolve a specific file against, matching what this project's downloadModArchive() does via the direct REST call instead of the nxm:// protocol indirection (this project has no OS-level protocol handler to route through -- it calls the same underlying API endpoint directly). [Re-verified 2026-10-23: upstream change was only the event payload (mod_uid replaces mod_id/mod_name); the nxm://<domain>/mods/<modId>/files/<fileId> URL and start-download emit are unchanged.]"
+      "whatWeDerived": "Vortex's own real 'download this exact modId+fileId from Nexus' trigger: build an nxm://<domain>/mods/<modId>/files/<fileId> URL and emit a 'start-download' event. Confirms the modId+fileId (not a search/guess) is the correct identity to resolve a specific file against, matching what this project's downloadModArchive() does via the direct REST call instead of the nxm:// protocol indirection (this project has no OS-level protocol handler to route through -- it calls the same underlying API endpoint directly). [Re-verified 2026-10-23: upstream change was only the event payload (mod_uid replaces mod_id/mod_name); the nxm://<domain>/mods/<modId>/files/<fileId> URL and start-download emit are unchanged.] [Re-verified 2026-11-30: this file no longer builds the URL or emits start-download itself. It calls the shared downloadAndInstallNexusFile() helper (tracked separately below), which does both, with the same modId+fileId identity. The other change is a type rename (NexusGameDomain). No change to our code.]"
+    },
+    {
+      "repo": "Nexus-Mods/Vortex",
+      "path": "src/renderer/src/extensions/nexus_integration/util/download_and_install/downloadAndInstall.ts",
+      "lastVerifiedCommit": "47ae22313d4ae2bb50c922fa0b3a2574eff17d6a",
+      "lastVerifiedDate": "2026-11-23T11:46:10Z",
+      "derivedInto": "lib/nexus-mod-download.js",
+      "whatWeDerived": "downloadNexusFile() is the shared 'download this exact file' trigger: buildNXMModUrl() (NXMUrl.ts, nxm://<domain>/mods/<modId>/files/<fileId>) emitted as 'start-download' with that modId+fileId. A file is identified by Nexus game domain + modId + fileId, which is what downloadModArchive() sends to the REST API. [First verified 2026-11-30.]"
     },
     {
       "repo": "Nexus-Mods/Vortex",
       "path": "src/renderer/src/extensions/nexus_integration/eventHandlers.ts",
-      "lastVerifiedCommit": "1ca04654ea70281cc138a42305f977b034f991c4",
-      "lastVerifiedDate": "2026-09-22T12:58:48Z",
+      "lastVerifiedCommit": "cd1faa90b6f1530a2fc6765914a478b8532b62d5",
+      "lastVerifiedDate": "2026-11-23T11:00:08Z",
       "derivedInto": "lib/nexus-mod-download.js",
-      "whatWeDerived": "downloadFile()'s own explicit Premium-only gate for direct/automated downloads: 'nexusmods can't let users download files directly from client, without showing ads' -- a non-Premium account is refused client-side, by design, to protect Nexus's ad-supported revenue model for free users. This project's checkPremiumStatus() + upfront Premium check before any download attempt mirrors this exact policy rather than working around it -- a non-Premium account gets the same refusal Vortex's own client would give, with no attempt to route around Nexus's ad model. [Re-verified 2026-10-23: the Premium gate is unchanged, except it now first refreshes the cached membership before refusing (a plan bought on the website is picked up). Upstream also added rate-limit (429) handling in nexus_integration/rateLimit.ts.]"
+      "whatWeDerived": "downloadFile()'s own explicit Premium-only gate for direct/automated downloads: 'nexusmods can't let users download files directly from client, without showing ads' -- a non-Premium account is refused client-side, by design, to protect Nexus's ad-supported revenue model for free users. This project's checkPremiumStatus() + upfront Premium check before any download attempt mirrors this exact policy rather than working around it -- a non-Premium account gets the same refusal Vortex's own client would give, with no attempt to route around Nexus's ad model. [Re-verified 2026-10-23: the Premium gate is unchanged, except it now first refreshes the cached membership before refusing (a plan bought on the website is picked up). Upstream also added rate-limit (429) handling in nexus_integration/rateLimit.ts.] [Re-verified 2026-11-30, all 10 commits since 1ca0465: page links now use shared URL helpers and the shell API, cached account preferences are cleared on login/logout/key change, a get-mod-files handler that rejects on failure was added, import and type renames, and one timeout notice now stays in the bell. downloadFile() and its Premium gate are untouched. rateLimit.ts is unchanged in what we read: a 429 is recognised and one shared warning is shown. A new v3 download-link mutation (mutations/mod_file_download_link) exists in the tree but nothing outside its test calls it yet; the nxm path still uses getDownloadURLs().]"
     },
     {
       "repo": "Nexus-Mods/node-nexus-api",
       "path": "src/Nexus.ts",
-      "lastVerifiedCommit": "ba5d648c781a43d0aea4717a667a8792401a717d",
-      "lastVerifiedDate": "2026-10-07T09:40:20Z",
+      "lastVerifiedCommit": "bc4921c28425ccbeaa9e99f1b178d81661109e8b",
+      "lastVerifiedDate": "2026-11-04T14:39:54Z",
       "derivedInto": "lib/nexus-mod-download.js",
-      "whatWeDerived": "getDownloadURLs()'s real endpoint shape: GET /v1/games/{gameId}/mods/{modId}/files/{fileId}/download_link.json, no key/expires needed for Premium accounts (those are only for the free-user nxm-link-click flow this project does not implement). Response is an array of {URI,...} (or a single object) -- resolveDownloadLink() handles both shapes, matching this library's own res.download_links ?? [res.download_link] fallback. [Re-verified 2026-10-23: upstream changes were per-request header copies and rate-limit reading; the download_link.json endpoint shape is unchanged.]"
+      "whatWeDerived": "getDownloadURLs()'s real endpoint shape: GET /v1/games/{gameId}/mods/{modId}/files/{fileId}/download_link.json, no key/expires needed for Premium accounts (those are only for the free-user nxm-link-click flow this project does not implement). Response is an array of {URI,...} (or a single object) -- resolveDownloadLink() handles both shapes, matching this library's own res.download_links ?? [res.download_link] fallback. [Re-verified 2026-10-23: upstream changes were per-request header copies and rate-limit reading; the download_link.json endpoint shape is unchanged.] [Re-verified 2026-11-30: getDownloadURLs() gained an optional 'source' argument that adds placement/position query values taken from a website nxm link (we have none, so we send none; key+expires behave as before). The other commit only reworks the account preferences cache, which we do not use. Endpoint, Premium use without a key, answer type and rate-limit code are unchanged.]"
     },
     {
       "repo": "Nexus-Mods/fomod-installer",

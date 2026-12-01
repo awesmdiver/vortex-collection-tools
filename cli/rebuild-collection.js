@@ -24,6 +24,8 @@ const { selectFromList, confirm, requireVortexClosed, closeInteractive } = requi
 const { findSevenZip } = require('../lib/sevenzip');
 const appConfig = require('../lib/app-config');
 const nexusModDownload = require('../lib/nexus-mod-download');
+const { isAutoDownloadOn, refreshPremium } = require('../lib/auto-download-setting');
+const { createWriteGuard, RUN_REUSE_MS } = require('../lib/rebuild-write-guard');
 
 let syncLib;
 try {
@@ -109,6 +111,7 @@ function printOpenFomodSection(modEntries) {
 const STATUS_LABEL = {
     REBUILT: '[REBUILT]',
     SKIP_IGNORED: '[SKIP-IGNORED]',
+    SKIP_OWN_COPY: '[SKIP-YOUR-COPY]',
     SKIP_NO_ARCHIVE: '[SKIP-NO-ARCHIVE]',
     SKIP_OPTIONAL_NOT_INSTALLED: '[SKIP-OPTIONAL]',
     SKIP_OPEN_FOMOD: '[SKIP-OPEN-FOMOD]',
@@ -139,7 +142,7 @@ async function main() {
     }
 
     const syncStateStart = Date.now();
-    const { ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey } = await runner.loadSyncState({
+    const { ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey, leftAloneCheck } = await runner.loadSyncState({
         state: args.state, collectionModId: collectionInfo.modId, collection: collectionInfo.collection, stagingDir: args.staging,
     });
     const phaseDurationsMs = { syncStateMs: Date.now() - syncStateStart, backupMs: null, rebuildMs: null };
@@ -153,14 +156,18 @@ async function main() {
     }
 
     const runTimestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const logsDir = appConfig.getLogsDir('rebuild-collection');
+    const logsDir = appConfig.getRebuildReportsDir();
     const logPath = path.join(logsDir, `rebuild-${collectionInfo.modId}-${runTimestamp}.json`);
     const startedAt = new Date().toISOString();
 
+    // The one reader of "Download missing archives automatically" (it also knows a Premium account that never chose).
+    await refreshPremium();
+    const downloadMissingArchives = isAutoDownloadOn();
+
     const { modEntries, rebuildQueue } = await runner.buildPlan({
-        removedMods, keptMods, knownVortexModIds, resumed, otherVersionsByModId, sharedWithCollectionsByKey,
+        removedMods, keptMods, knownVortexModIds, resumed, otherVersionsByModId, sharedWithCollectionsByKey, leftAloneCheck,
         downloadsDir: args.downloads, stagingDir: args.staging, sevenZipExe, logsDir,
-        downloadMissingArchivesEnabled: fileConfig.downloadMissingArchives,
+        downloadMissingArchivesEnabled: downloadMissingArchives,
     });
 
     let downloadResults = null; // set below if the download phase runs; currentLog() closes over it
@@ -196,6 +203,10 @@ async function main() {
         process.exit(0);
     }
 
+    // Asked again before anything is written: the confirmation and a download can take a long time.
+    const guard = createWriteGuard({ collectionModId: collectionInfo.modId, stagingDir: args.staging, stateDir: args.state, reuseMs: RUN_REUSE_MS });
+    for (const e of await runner.dropIgnoredFromQueue({ rebuildQueue, modEntries, guard })) console.log(`${STATUS_LABEL[e.status]} ${e.name} -- ${e.detail}`);
+
     // Auto-download missing archives (opt-in, Premium-only -- see lib/nexus-mod-download.js's
     // header comment for why free accounts are refused entirely rather than worked around). Runs
     // BEFORE the empty-queue check below, so a plan whose only gap is missing archives gets a real
@@ -205,9 +216,10 @@ async function main() {
     // correct matches) is excluded -- a real duplicate needing a human, not something this can resolve.
     const eligibleForDownload = modEntries.filter((e) =>
         e.status === 'SKIP_NO_ARCHIVE' && (e.code === 'NOT_FOUND' || e.code === 'HASH_MISMATCH'));
-    const missingNexusMods = collectionInfo.collection.mods.filter((m) =>
+    let missingNexusMods = collectionInfo.collection.mods.filter((m) =>
         m.source?.type === 'nexus' && eligibleForDownload.some((e) => e.modId === m.source?.modId && e.fileId === m.source?.fileId));
-    if (fileConfig.downloadMissingArchives && missingNexusMods.length > 0) {
+    if (downloadMissingArchives) missingNexusMods = await runner.dropIgnoredFromDownloads({ mods: missingNexusMods, modEntries, guard });
+    if (downloadMissingArchives && missingNexusMods.length > 0) {
         console.log(`\n===== Downloading ${missingNexusMods.length} missing archive(s) =====`);
         const apiKey = nexusModDownload.resolveApiKey();
         const premium = await nexusModDownload.checkPremiumStatus(apiKey);
@@ -217,19 +229,25 @@ async function main() {
         } else {
             downloadResults = await nexusModDownload.downloadMissingArchivesForPlan({
                 mods: missingNexusMods, downloadsDir: args.downloads, gameDomain: collectionInfo.collection.info?.domainName, apiKey,
+                skip: (mod) => guard.check(mod),
                 // Only the 'start' half of onProgress's now-twice-per-mod firing (2026-09-14, "the run
                 // table's status pill shows every stage") -- the 'done' half exists for the web run
                 // screen's live per-row pill, meaningless for this one-line-per-mod CLI log.
                 onProgress: ({ index, total, modName, phase }) => { if (phase === 'start') console.log(`  [${index}/${total}] ${modName}...`); },
             });
             for (const r of downloadResults.results) {
-                console.log(r.status === 'DOWNLOADED' ? `  [OK] ${r.name} -> ${r.fileName}` : `  [FAILED] ${r.name} -- ${r.error}`);
+                console.log(r.status === 'DOWNLOADED' ? `  [OK] ${r.name} -> ${r.fileName}` : (r.status === 'IGNORED' ? `  ${STATUS_LABEL[r.entryStatus || 'SKIP_IGNORED']} ${r.name} -- ${r.error}` : `  [FAILED] ${r.name} -- ${r.error}`));
+            }
+            for (const r of downloadResults.results.filter((x) => x.status === 'IGNORED')) {
+                const mod = missingNexusMods.find((m) => m.source.modId === r.modId && m.source.fileId === r.fileId);
+                if (mod) runner.markIgnoredEntry(modEntries, mod, r.error, r.entryStatus);
             }
             const downloadedMods = missingNexusMods.filter((m) =>
                 downloadResults.results.some((r) => r.modId === m.source.modId && r.fileId === m.source.fileId && r.status === 'DOWNLOADED'));
             if (downloadedMods.length > 0) {
                 const newItems = await runner.reclassifyDownloadedMods({
                     downloadedMods, modEntries, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey,
+                    listedMods: collectionInfo.collection.mods,
                     downloadsDir: args.downloads, stagingDir: args.staging, sevenZipExe, logsDir,
                 });
                 rebuildQueue.push(...newItems);
@@ -284,7 +302,7 @@ async function main() {
         // exceptionMatcher/forceExtractOffSiteMismatchesEnabled are left at their defaults here,
         // matching this CLI's own buildPlan() call above (it doesn't support Import overrides,
         // exceptions, or force-extract either -- a pre-existing gap, not something this task adds).
-        knownVortexModIds, sevenZipExe,
+        knownVortexModIds, sevenZipExe, guard,
         onModComplete: (entry) => {
             const mod = { name: entry.name };
             console.log(`${STATUS_LABEL[entry.status] || `[${entry.status}]`} ${mod.name}${entry.detail ? ` -- ${entry.detail}` : ''}`);

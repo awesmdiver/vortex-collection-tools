@@ -22,7 +22,7 @@ const PERIOD_DAYS = { '7d': 7, '30d': 30 };
 
 function createStatsRouter() {
     const router = express.Router();
-    const logsDir = appConfig.getLogsDir('rebuild-collection');
+    const logsDir = appConfig.getRebuildReportsDir();
 
     router.get('/overview', (req, res) => {
         const period = req.query.period;

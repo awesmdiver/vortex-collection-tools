@@ -6,7 +6,14 @@
 
 const express = require('express');
 const runner = require('../lib/update-collection-v2-runner');
+const preflight = require('../lib/ucv2-preflight');
+const retrySupport = require('../lib/ucv2-retry-support');
+const { findMissingDownloads } = require('../lib/ucv2-missing-downloads');
+const { refreshPremium } = require('../lib/auto-download-setting');
+const bridgeClient = require('../lib/vortex-bridge-client');
 const { createSseSession } = require('./sse-session');
+
+const RULES_CLEAN_OTHER_WRITE_MESSAGE = 'Another task is running in Vortex right now. Wait for it to finish, then check the rules again.';
 
 function createUpdateCollectionV2Router(config) {
     const router = express.Router();
@@ -38,6 +45,11 @@ function createUpdateCollectionV2Router(config) {
             // a slow Vortex must not hold the list back (the check carries on and the next load sees the result).
             if (!applySession.isActive()) {
                 await Promise.race([runner.repairStaleRecords(staging).catch(() => 0), new Promise((r) => setTimeout(r, 8000))]);
+            }
+            // A deploy done in Vortex's own window never reaches us: when Vortex says nothing needs deploying, the
+            // saved "not deployed yet" flags are cleared. Unknown answers and a running update clear nothing.
+            if (!applySession.isActive()) {
+                await Promise.race([runner.syncDeployPendingWithVortex(staging).catch(() => null), new Promise((r) => setTimeout(r, 3000))]);
             }
             const local = runner.listCollections(staging).map((c) => ({
                 modId: c.modId, name: c.name, author: c.author, modCount: c.modCount,
@@ -188,6 +200,20 @@ function createUpdateCollectionV2Router(config) {
     // work in the background, streaming real phase/progress events via emitIfCurrent.
     const applySession = createSseSession();
 
+    // The retry lines travel on the progress stream (so a reload replays them): everything the run does inside `work`
+    // is watched for requests Vortex has not answered. The page never asks Vortex about this.
+    const watchingVortex = (emit, work) => bridgeClient.withRetryWatch((frame) => emit({ type: 'bridge-retry', ...frame }), work);
+
+    // What the page drew when it started the running apply (title, rows), so a reloaded page can draw it again.
+    // Only ever handed back to the page; the apply itself never reads it.
+    const applyViewOf = (body) => (body && body.view && Array.isArray(body.view.rows) ? body.view : null);
+
+    router.get('/apply/active', (req, res) => {
+        const session = applySession.get();
+        if (!applySession.isActive() || !session.view) return res.json({ active: false });
+        res.json({ active: true, collectionModId: session.collectionModId, view: session.view });
+    });
+
     router.get('/apply/events', (req, res) => {
         if (!applySession.get()) return res.status(404).end();
         const afterSeq = Number(req.headers['last-event-id'] || 0);
@@ -231,11 +257,12 @@ function createUpdateCollectionV2Router(config) {
         // 'error' frame instead of a synchronous 409 -- see ucv2HandleApplyEvent's own header comment
         // (update-collection-v2-app.js) for how the frontend routes each code to the right modal.
         const mySession = applySession.start({ id: `apply-${Date.now()}` });
+        Object.assign(mySession, { collectionModId, view: applyViewOf(req.body) });
         res.status(202).json({});
         const emitIfCurrent = (event) => {
             if (applySession.get() === mySession) applySession.emit(event);
         };
-
+        return watchingVortex(emitIfCurrent, async () => {
         let prepared;
         try {
             prepared = await runner.prepareApply({
@@ -298,6 +325,7 @@ function createUpdateCollectionV2Router(config) {
                 code: e.code === 'BACKUP_FAILED' ? 'backup-failed' : undefined,
             });
         });
+        });
     });
 
     // Optional Mods Gate/Installs' own real Apply (2026-08-28, director's own build-out -- see
@@ -334,11 +362,12 @@ function createUpdateCollectionV2Router(config) {
         // failure) now arrives as its own 'error' frame instead of a synchronous 409/500 -- same
         // ucv2HandleApplyEvent routing /apply's own gate frames already use.
         const mySession = applySession.start({ id: `apply-optional-${Date.now()}` });
+        Object.assign(mySession, { collectionModId, view: applyViewOf(req.body) });
         res.status(202).json({});
         const emitIfCurrent = (event) => {
             if (applySession.get() === mySession) applySession.emit(event);
         };
-
+        return watchingVortex(emitIfCurrent, async () => {
         let prepared;
         try {
             prepared = await runner.prepareApplyOptional({
@@ -378,6 +407,25 @@ function createUpdateCollectionV2Router(config) {
                 code: e.code === 'BACKUP_FAILED' ? 'backup-failed' : undefined,
             });
         });
+        });
+    });
+
+    // What a running Retry is doing now (the Retry request itself only answers at the end).
+    router.get('/apply/retry-status', (req, res) => {
+        res.json({ status: retrySupport.getRetryStatus(String(req.query.collectionModId || ''), String(req.query.modId || '')) });
+    });
+
+    // The review's heads-up: files this update needs that are missing and can't be downloaded (read only).
+    router.post('/missing-downloads', async (req, res) => {
+        if (!downloads) return res.status(400).json({ error: 'Set up the downloads folder under Settings first.' });
+        const { mods } = req.body || {};
+        if (!Array.isArray(mods)) return res.status(400).json({ error: 'No mods given.' });
+        try {
+            await refreshPremium();
+            res.json(await findMissingDownloads({ mods, downloadsDir: downloads }));
+        } catch (e) {
+            res.status(500).json({ error: e.message });
+        }
     });
 
     // Apply Result's own per-problem Retry (2026-08-23) -- re-runs ONE specific failed operation from
@@ -389,13 +437,46 @@ function createUpdateCollectionV2Router(config) {
     // RETRY_DATA_EXPIRED gets its own real error code (the cache's own bounded TTL, or simply never
     // having applied yet this server session) so the frontend can say plainly "run Apply Update
     // again" instead of a generic failure.
+    // The writes below that are running now (counted until their answer is sent), so a rules clean never starts beside one.
+    let otherWrites = 0;
+    const refuseForRulesClean = (res) => {
+        if (!retrySupport.rulesCleanRunning()) return false;
+        res.status(409).json({ error: 'rules-clean-in-progress', message: retrySupport.RULES_CLEAN_RUNNING_MESSAGE });
+        return true;
+    };
     const retryBusyGuard = (req, res) => {
         if (applySession.isActive()) {
             res.status(409).json({ error: 'apply-in-progress', message: 'An apply is already in progress.' });
             return true;
         }
+        if (refuseForRulesClean(res)) return true;
+        otherWrites += 1;
+        const send = res.json;
+        res.json = function (...args) { otherWrites -= 1; res.json = send; return send.apply(this, args); };
         return false;
     };
+
+    // "Check this collection's rules": compares the collection's own rules with the installed revision's collection.json.
+    // apply:false only reads and reports; apply:true ("Clean up the rules") writes the changes that check listed, and
+    // never beside an apply, a deploy or another write.
+    router.post('/rules-check', async (req, res) => {
+        if (!staging) return res.status(400).json({ error: 'Set up the staging folder under Settings first.' });
+        const { collectionModId, apply, checkId } = req.body || {};
+        if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
+        const run = () => runner.checkCollectionRules({ collectionModId, staging, apply: apply === true, checkId });
+        try {
+            if (apply !== true) return res.json(await run());
+            if (applySession.isActive()) return res.status(409).json({ error: 'apply-in-progress', message: 'An apply is already in progress.' });
+            if (refuseForRulesClean(res)) return;
+            // isJobRunning covers a deploy from any tool, a rebuild and Continue Update.
+            if (otherWrites > 0 || retrySupport.writesBusy() || bridgeClient.isJobRunning()) {
+                return res.status(409).json({ error: 'write-in-progress', message: RULES_CLEAN_OTHER_WRITE_MESSAGE });
+            }
+            res.json(await retrySupport.runRulesClean(run));
+        } catch (e) {
+            res.status(500).json({ error: e.message });
+        }
+    });
 
     // The result screen asks, before it draws a problem, whether the problem is still true (read only; see runner.recheckApplyProblems).
     router.post('/apply/recheck-problems', async (req, res) => {
@@ -414,7 +495,7 @@ function createUpdateCollectionV2Router(config) {
         const { collectionModId } = req.body || {};
         if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
         try {
-            res.json(await runner.retryModRules({ collectionModId }));
+            res.json(await retrySupport.queueWrite(() => runner.retryModRules({ collectionModId })));
         } catch (e) {
             if (e.code === 'RETRY_DATA_EXPIRED') return res.status(409).json({ error: 'retry-data-expired', message: e.message });
             res.status(500).json({ error: e.message });
@@ -426,7 +507,7 @@ function createUpdateCollectionV2Router(config) {
         const { collectionModId } = req.body || {};
         if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
         try {
-            res.json(await runner.retryCollectionAttributes({ collectionModId }));
+            res.json(await retrySupport.queueWrite(() => runner.retryCollectionAttributes({ collectionModId })));
         } catch (e) {
             if (e.code === 'RETRY_DATA_EXPIRED') return res.status(409).json({ error: 'retry-data-expired', message: e.message });
             res.status(500).json({ error: e.message });
@@ -438,7 +519,7 @@ function createUpdateCollectionV2Router(config) {
         const { collectionModId } = req.body || {};
         if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
         try {
-            res.json(await runner.retryMembershipCleanup({ collectionModId }));
+            res.json(await retrySupport.queueWrite(() => runner.retryMembershipCleanup({ collectionModId })));
         } catch (e) {
             if (e.code === 'RETRY_DATA_EXPIRED') return res.status(409).json({ error: 'retry-data-expired', message: e.message });
             res.status(500).json({ error: e.message });
@@ -454,7 +535,7 @@ function createUpdateCollectionV2Router(config) {
         const { collectionModId } = req.body || {};
         if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
         try {
-            res.json(await runner.retryUpdatedMembershipRefresh({ collectionModId }));
+            res.json(await retrySupport.queueWrite(() => runner.retryUpdatedMembershipRefresh({ collectionModId })));
         } catch (e) {
             if (e.code === 'RETRY_DATA_EXPIRED') return res.status(409).json({ error: 'retry-data-expired', message: e.message });
             res.status(500).json({ error: e.message });
@@ -469,7 +550,7 @@ function createUpdateCollectionV2Router(config) {
         const { collectionModId } = req.body || {};
         if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
         try {
-            res.json(await runner.finishPendingDependencyAcks(collectionModId, staging, downloads));
+            res.json(await retrySupport.queueWrite(() => runner.finishPendingDependencyAcks(collectionModId, staging, downloads)));
         } catch (e) {
             res.status(500).json({ error: e.message });
         }
@@ -528,10 +609,11 @@ function createUpdateCollectionV2Router(config) {
         if (!staging) return res.status(400).json({ error: 'Set up the staging folder under Settings first.' });
         const { collectionModId, settle } = req.body || {};
         if (!collectionModId || typeof collectionModId !== 'string') return res.status(400).json({ error: 'No collection given.' });
+        if (settle === true && refuseForRulesClean(res)) return;
         try {
             // settle: true (the Continue Update press) lets it save the rule and record items itself; the check on
             // coming back to the page only reads.
-            res.json(await runner.continueCheckRun({ collectionModId, staging, settle: settle === true }));
+            res.json(await runner.continueCheckRun({ collectionModId, staging, downloads, settle: settle === true }));
         } catch (e) {
             if (e.code === 'BRIDGE_UNAVAILABLE') return res.status(409).json({ error: 'bridge-unavailable', message: e.message });
             res.status(500).json({ error: e.message });
@@ -628,7 +710,42 @@ function createUpdateCollectionV2Router(config) {
         }
     });
 
+    // Pre-flight (read only), asked once when a review opens: does Vortex have changes it has not deployed, and
+    // were files of the mods this update will replace changed outside Vortex? Always answers 200; any trouble
+    // comes back as "nothing to say" so the page never shows an error for it. lib/ucv2-preflight.js.
+    router.post('/preflight', async (req, res) => {
+        const empty = { pending: false, differing: [], totalFiles: 0, skipped: [], filesCompared: 0, ms: 0 };
+        try {
+            const updated = Array.isArray(req.body && req.body.updated) ? req.body.updated.slice(0, 5000) : [];
+            const bridgeClient = require('../lib/vortex-bridge-client');
+            const dataDir = require('../lib/app-config').loadConfig().skyrimDataDir;
+            res.json(await preflight.runPreflight({
+                updated, bridge: bridgeClient, stagingDir: staging, dataDir,
+                matcherTools: require('../lib/vortex-live-fomod-choices'),
+                log: (m) => console.log(`[update-collection-v2] ${m}`),
+            }));
+        } catch {
+            res.json(empty);
+        }
+    });
+
     // The list page's own Deploy (one deploy for every updated collection) finished without an error.
+    // Asked by Retry Deploy after a deploy a rule cycle blocked, before anything is deployed. Read only.
+    router.get('/deploy-cycle-check', async (req, res) => {
+        try {
+            const result = await runner.checkDeployCycle();
+            if (result.state === 'unavailable') {
+                return res.status(409).json({
+                    error: 'bridge-unavailable',
+                    message: 'The Vortex Bridge extension must be reachable (Vortex genuinely open) to deploy from here.',
+                });
+            }
+            res.json(result);
+        } catch (e) {
+            res.status(500).json({ error: e.message });
+        }
+    });
+
     router.post('/deploy-done', (req, res) => {
         if (!staging) return res.status(400).json({ error: 'Set up the staging folder under Settings first.' });
         try {

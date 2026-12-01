@@ -18,12 +18,14 @@ const nexusDownload = require('../lib/nexus-collection-download');
 const nexusModDownload = require('../lib/nexus-mod-download');
 const { statusLabel } = require('./public/status-labels');
 const appConfig = require('../lib/app-config');
+const { isAutoDownloadOn } = require('../lib/auto-download-setting');
 const modExceptionStore = require('../lib/mod-exception-store');
 const { pickOpenFileAsync } = require('../lib/vortex-sync/win-dialog');
 const runState = require('./run-state');
 const { createSseSession } = require('./sse-session');
 const { detectFomodChoiceNeed } = require('../lib/fomod-picker-data');
 const { savePicksToVortex } = require('../lib/vortex-live-fomod-choices');
+const { createWriteGuard, RUN_REUSE_MS } = require('../lib/rebuild-write-guard');
 
 const planSession = createSseSession();
 const vortexDataSession = createSseSession();
@@ -40,10 +42,10 @@ function createRouter(config) {
     // App Data (2026-09-14, "split Logs from App Data") -- run reports (Resume, Retry, log pages,
     // Stats, Work Through, "last extracted", plan reuse) are the tools' own remembered data, not
     // troubleshooting logs, even though they used to live under getLogsDir('rebuild-collection').
-    // That call is kept here ONLY as the legacy fallback location for resolveDataDir -- once App
+    // getRebuildReportsDir keeps that call ONLY as the legacy fallback location -- once App
     // Data is configured, this always resolves under it instead (see lib/app-data-migration.js for
     // the one-time move of whatever was already sitting in the old location).
-    const logsDir = appConfig.resolveDataDir('rebuild-collection/reports', appConfig.getLogsDir('rebuild-collection'));
+    const logsDir = appConfig.getRebuildReportsDir();
     // App Data (2026-09-14) -- modExceptionListDir (the old Settings field, now retired from the
     // Settings UI, see app-config.js's own LEGACY comment on it) is kept as the fallback legacy
     // value for anyone who had customized it, same as every other retired field's own
@@ -82,6 +84,31 @@ function createRouter(config) {
             return true;
         }
         return false;
+    }
+
+    // The ignore check every writing action goes through (lib/rebuild-write-guard.js): it reads the rules again, live
+    // when Vortex is open. A single action asks fresh; a run reuses an answer for a few seconds.
+    function guardFor(collectionModId, reuseMs = 0) {
+        return createWriteGuard({ collectionModId, stagingDir: staging, stateDir: state, reuseMs });
+    }
+
+    // The log row of a mod an action found to be ignored: Ignored, with the reason, and nothing else of its old state.
+    function ignoredLogEntry(entry, reason, status = 'SKIP_IGNORED') {
+        return { name: entry.name, modId: entry.modId, fileId: entry.fileId, status, detail: reason };
+    }
+    // For a log action that failed: an ignored mod becomes an Ignored row (the page reloads and shows it); rules that
+    // cannot be read change nothing. Returns true when it answered.
+    function answeredByIgnoreCheck(e, res, { full, log, entryIndex }) {
+        if (e.code === 'RULES_UNREADABLE') {
+            res.status(409).json({ ok: false, error: e.message });
+            return true;
+        }
+        if (e.code !== 'MOD_IGNORED') return false;
+        log.mods[entryIndex] = ignoredLogEntry(log.mods[entryIndex], e.message, e.verdict && e.verdict.status);
+        log.summary = runner.summarize(log.mods);
+        runner.writeLog(full, log);
+        res.json({ ok: true, entry: log.mods[entryIndex], summary: log.summary });
+        return true;
     }
 
     // Shared by /retry-download and /import-offsite -- a FAILED_EXTRACTION_* row with
@@ -129,7 +156,8 @@ function createRouter(config) {
     // (the list can be edited without the folder changing) -- compared via mtime, cheap and avoids
     // re-reading/hashing the whole file on every /runs call.
     function computePlanConfigSnapshot() {
-        const { downloadMissingArchives, forceExtractOffSiteMismatches } = appConfig.loadConfig();
+        const { forceExtractOffSiteMismatches } = appConfig.loadConfig();
+        const downloadMissingArchives = isAutoDownloadOn();
         const modExceptionListDir = resolveModExceptionListDir();
         let exceptionListMtimeMs = null;
         if (modExceptionListDir) {
@@ -437,18 +465,19 @@ function createRouter(config) {
     async function computePlan(collectionModId, resumeLogPath, onModClassified, onSyncStateProgress) {
         const collectionInfo = runner.resolveCollectionInfo(staging, collectionModId);
         const cached = syncStateCache.get(collectionModId);
-        let ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey;
+        let ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey, leftAloneCheck;
         if (cached) {
             if (!cached.ok) throw new Error(cached.error);
-            ({ ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey } = cached.data);
+            ({ ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey, leftAloneCheck } = cached.data);
         } else {
-            ({ ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey } = await loadSyncStateAnyPath({
+            ({ ignored, removedMods, keptMods, knownVortexModIds, otherVersionsByModId, sharedWithCollectionsByKey, leftAloneCheck } = await loadSyncStateAnyPath({
                 collectionModId: collectionInfo.modId, collection: collectionInfo.collection, stagingDir: staging,
                 onProgress: onSyncStateProgress,
             }));
         }
         const resumed = resumeLogPath ? runner.loadResumeLog(resumeLogPath) : new Map();
-        const { downloadMissingArchives, forceExtractOffSiteMismatches } = appConfig.loadConfig();
+        const { forceExtractOffSiteMismatches } = appConfig.loadConfig();
+        const downloadMissingArchives = isAutoDownloadOn();
         // Loaded fresh per plan computation (cheap, a small local JSON file), not cached across
         // calls -- same "read fresh, not stale-cached" convention as every other config-driven
         // toggle read via loadConfig() in this router. See lib/mod-exception-store.js's own header
@@ -464,7 +493,7 @@ function createRouter(config) {
             downloadsDir: downloads, stagingDir: staging, sevenZipExe, logsDir, onModClassified,
             downloadMissingArchivesEnabled: downloadMissingArchives,
             forceExtractOffSiteMismatchesEnabled: forceExtractOffSiteMismatches,
-            exceptionMatcher, bridgeAvailable,
+            exceptionMatcher, bridgeAvailable, leftAloneCheck,
         });
         return { collectionInfo, ignored, keptMods, knownVortexModIds, modEntries, rebuildQueue, otherVersionsByModId, sharedWithCollectionsByKey };
     }
@@ -570,6 +599,12 @@ function createRouter(config) {
         const { collectionModId, name } = req.body || {};
         if (!collectionModId || !name) return res.status(400).json({ error: 'collectionModId and name are required.' });
         if (!downloads) return res.status(400).json({ error: 'Downloads folder is not configured yet -- open Settings.' });
+        // Asked before the picker opens: an ignored mod's file is not even moved.
+        try {
+            await guardFor(collectionModId).assert(runner.findCollectionMod(runner.resolveCollectionInfo(staging, collectionModId), { name }));
+        } catch (e) {
+            return res.status(e.code === 'MOD_IGNORED' || e.code === 'RULES_UNREADABLE' ? 409 : 500).json({ ok: false, error: e.message });
+        }
         let picked;
         try {
             picked = await pickOpenFileAsync({
@@ -679,6 +714,11 @@ function createRouter(config) {
                     concurrentExtractions: concurrentExtractionsForThisRun, phaseDurationsMs, planReuse,
                 });
 
+                // A plan can be minutes old, so the rules are read again before this run writes anything; mods ignored
+                // since then leave the queue. Unreadable rules end the run here.
+                const guard = guardFor(collectionModId, RUN_REUSE_MS);
+                await runner.dropIgnoredFromQueue({ rebuildQueue, modEntries, guard });
+
                 runState.emit({ type: 'phase', phase: 'plan-ready', modEntries, rebuildQueueCount: rebuildQueue.length, openFomodMods: runner.getOpenFomodMods(modEntries) });
                 runner.writeLog(logPath, currentLog('in-progress'));
 
@@ -687,15 +727,16 @@ function createRouter(config) {
                 // entirely rather than worked around). Runs BEFORE the empty-queue check below, so a
                 // plan whose only gap is missing archives gets a real chance to fill it first, not an
                 // immediate "nothing to rebuild".
-                const { downloadMissingArchives } = appConfig.loadConfig();
+                const downloadMissingArchives = isAutoDownloadOn();
                 // HASH_MISMATCH is eligible too -- a same-size "candidate" is a coincidence, not the
                 // real file, so downloading the correct one fixes it. AMBIGUOUS (multiple candidates
                 // that ARE byte-identical correct matches) is excluded -- a real duplicate needing a
                 // human, not something auto-download can resolve.
                 const eligibleForDownload = modEntries.filter((e) =>
                     e.status === 'SKIP_NO_ARCHIVE' && (e.code === 'NOT_FOUND' || e.code === 'HASH_MISMATCH'));
-                const missingNexusMods = collectionInfo.collection.mods.filter((m) =>
+                let missingNexusMods = collectionInfo.collection.mods.filter((m) =>
                     m.source?.type === 'nexus' && eligibleForDownload.some((e) => e.modId === m.source?.modId && e.fileId === m.source?.fileId));
+                if (downloadMissingArchives) missingNexusMods = await runner.dropIgnoredFromDownloads({ mods: missingNexusMods, modEntries, guard });
                 if (downloadMissingArchives && missingNexusMods.length > 0) {
                     runState.emit({ type: 'phase', phase: 'checking-premium' });
                     const apiKey = nexusModDownload.resolveApiKey();
@@ -715,8 +756,9 @@ function createRouter(config) {
                         // update instead of the download phase happening invisibly outside the table.
                         runState.emit({ type: 'phase', phase: 'downloading-missing', count: missingNexusMods.length, modNames: missingNexusMods.map((m) => m.name) });
                         downloadResults = await nexusModDownload.downloadMissingArchivesForPlan({
-                            mods: missingNexusMods, downloadsDir: downloads, gameDomain: collectionInfo.collection.info?.domainName, apiKey,
+                            mods: missingNexusMods, downloadsDir: downloads, gameDomain: collectionInfo.collection.info?.domainName, apiKey, stagingDir: staging,
                             onProgress: (p) => runState.emit({ type: 'download-progress', ...p }),
+                            skip: (mod) => guard.check(mod),
                         });
                         const downloadedMods = missingNexusMods.filter((m) =>
                             downloadResults.results.some((r) => r.modId === m.source.modId && r.fileId === m.source.fileId && r.status === 'DOWNLOADED'));
@@ -724,7 +766,7 @@ function createRouter(config) {
                         if (downloadedMods.length > 0) {
                             newItems = await runner.reclassifyDownloadedMods({
                                 downloadedMods, modEntries, knownVortexModIds,
-                                otherVersionsByModId, sharedWithCollectionsByKey,
+                                otherVersionsByModId, listedMods: collectionInfo.collection.mods, sharedWithCollectionsByKey,
                                 downloadsDir: downloads, stagingDir: staging, sevenZipExe, logsDir,
                             });
                             rebuildQueue.push(...newItems);
@@ -741,7 +783,10 @@ function createRouter(config) {
                             const key = runner.modKey(mod.source);
                             if (queuedKeys.has(key)) continue; // real mod-start/mod-complete coming from the rebuild loop itself
                             const result = downloadResults.results.find((r) => r.modId === mod.source.modId && r.fileId === mod.source.fileId);
-                            if (result?.status === 'FAILED') {
+                            if (result?.status === 'IGNORED') {
+                                const entry = runner.markIgnoredEntry(modEntries, mod, result.error, result.entryStatus);
+                                runState.emit({ type: 'mod-complete', name: mod.name, status: entry.status, detail: entry.detail });
+                            } else if (result?.status === 'FAILED') {
                                 runState.emit({ type: 'mod-complete', name: mod.name, status: 'SKIP_NO_ARCHIVE', detail: result.error || 'Could not download this archive.' });
                             } else {
                                 // Downloaded successfully but still not resolved -- reclassifyDownloadedMods
@@ -823,7 +868,7 @@ function createRouter(config) {
                     // Staleness-guard inputs (see collection-runner.js's own header comment on the
                     // guard) -- only actually exercised when a per-mod check fails, which a
                     // freshly-computed plan should essentially never hit.
-                    collectionModId, knownVortexModIds, sevenZipExe,
+                    collectionModId, knownVortexModIds, sevenZipExe, guard,
                     forceExtractOffSiteMismatchesEnabled: forceExtractOffSiteMismatches,
                     exceptionMatcher: exceptionMatcherForRun,
                     onModStart: (mod) => runState.emit({ type: 'mod-start', modName: mod.name }),
@@ -1255,7 +1300,7 @@ function createRouter(config) {
         };
         // Ignored/optional-not-installed mods carry no action at all -- same reasoning as the live
         // plan table: put them last so the mods that actually matter aren't buried.
-        const NON_ACTIONABLE = new Set(['SKIP_IGNORED', 'SKIP_OPTIONAL_NOT_INSTALLED']);
+        const NON_ACTIONABLE = new Set(['SKIP_IGNORED', 'SKIP_OPTIONAL_NOT_INSTALLED', 'SKIP_OWN_COPY']);
         const allMods = log.mods || [];
         const actionableMods = allMods.filter((m) => !NON_ACTIONABLE.has(m.status));
         const ignoredMods = allMods.filter((m) => NON_ACTIONABLE.has(m.status));
@@ -2171,6 +2216,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             const { result, archiveName } = await runner.resolveMismatchedMod({
                 collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads,
                 modId, fileId, name: entry.name, targetFolderName: entry.targetFolderName, resolveMode,
+                guard: guardFor(log.collectionModId),
             });
             // Built fresh, not merged with the old entry -- the FAILED_MISMATCH_NOT_TOUCHED shape's
             // own fields (detail/missing/changed/changedEslOnly) don't apply to the new REBUILT
@@ -2185,6 +2231,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             runner.writeLog(full, log);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             res.status(500).json({ ok: false, error: e.message });
         }
     });
@@ -2264,6 +2311,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             try {
                 const results = [];
                 const total = items.length;
+                const guard = guardFor(log.collectionModId, RUN_REUSE_MS);
                 for (let index = 0; index < items.length; index += 1) {
                     const item = items[index];
                     const { modId, fileId, name } = item;
@@ -2293,7 +2341,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
                             try {
                                 const { result: rebuildResult, archiveName } = await runner.resolveMismatchedMod({
                                     collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads,
-                                    modId, fileId, name: entry.name, targetFolderName: entry.targetFolderName, resolveMode,
+                                    modId, fileId, name: entry.name, targetFolderName: entry.targetFolderName, resolveMode, guard,
                                 });
                                 // Same "built fresh, not merged" reasoning as the single-item route above.
                                 const updatedEntry = {
@@ -2304,6 +2352,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
                                 log.mods[entryIndex] = updatedEntry;
                                 result = { name: entry.name, ok: true, entry: updatedEntry };
                             } catch (e) {
+                                if (e.code === 'MOD_IGNORED') log.mods[entryIndex] = ignoredLogEntry(entry, e.message, e.verdict && e.verdict.status);
                                 result = { name: entry.name, ok: false, error: e.message };
                             }
                         }
@@ -2358,6 +2407,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             const outcome = await runner.retryExtraction({
                 collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads,
                 modId, fileId, name: entry.name, targetFolderName: entry.targetFolderName,
+                guard: guardFor(log.collectionModId),
             });
             // The archive situation can genuinely change between the original failure and this
             // retry (e.g. now AMBIGUOUS) -- retryExtraction() reports that as kind:'SKIP_NO_ARCHIVE'
@@ -2378,6 +2428,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             runner.writeLog(full, log);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             res.status(500).json({ ok: false, error: e.message });
         }
     });
@@ -2417,6 +2468,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             const outcome = await runner.restoreAndRetryExtraction({
                 collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads,
                 modId, fileId, name: entry.name, targetFolderName: entry.targetFolderName,
+                guard: guardFor(log.collectionModId),
             });
             const updatedEntry = outcome.kind === 'SKIP_NO_ARCHIVE'
                 ? {
@@ -2433,6 +2485,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             runner.writeLog(full, log);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             // RESTORE_FAILED (the original couldn't be moved back -- still locked) leaves both
             // folders untouched, same as before this call; every other error is the same real-error
             // path retry-extraction's own catch above uses.
@@ -2539,6 +2592,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             const outcome = await runner.installOpenFomodMod({
                 collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe,
                 modId, fileId, name: entry.name, picks, ignoreFomodValidation: !!ignoreFomodValidation,
+                guard: guardFor(log.collectionModId),
             });
             // installOpenFomodMod()'s own REBUILD shape flattens rebuildMod()'s result fields
             // directly onto the outcome (matching reclassifyMod()'s own convention), plus `mod`/
@@ -2575,6 +2629,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
                 })();
             }
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             res.status(e.code === 'NOT_A_FOMOD' ? 409 : 500).json({ ok: false, error: e.message });
         }
     });
@@ -2611,12 +2666,16 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
         if (!entry.candidateFiles.includes(filePath)) {
             return res.status(400).json({ error: 'That file is not one of the recorded candidates for this mod.' });
         }
+        const guard = guardFor(log.collectionModId);
         try {
+            // An ignored mod's archives are not deleted either.
+            await guard.assert(runner.findCollectionMod(runner.resolveCollectionInfo(staging, log.collectionModId), { modId, fileId, name: entry.name }));
             runner.deleteArchiveCandidate({ downloadsDir: downloads, filePath });
             // The archive-candidate landscape for this collection just changed -- see
             // getReusablePlan()'s own comment for the full invalidation list.
             clearCachedPlan(log.collectionModId);
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             return res.status(500).json({ ok: false, error: e.message });
         }
         const remaining = entry.candidateFiles.filter((f) => f !== filePath);
@@ -2625,7 +2684,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             if (remaining.length <= 1) {
                 const outcome = await runner.reclassifyMod({
                     collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe,
-                    modId, fileId, name: entry.name,
+                    modId, fileId, name: entry.name, guard,
                 });
                 updatedEntry = outcome.kind === 'REBUILD'
                     ? { name: entry.name, modId: entry.modId, fileId: entry.fileId, targetFolderName: outcome.targetFolderName, archiveName: outcome.archiveName, ...outcome }
@@ -2638,6 +2697,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             runner.writeLog(full, log);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             // The file was already deleted successfully even if reclassify itself blew up -- still
             // persist that much rather than silently losing track of it.
             const updatedEntry = { ...entry, candidateFiles: remaining };
@@ -2676,7 +2736,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
         try {
             const outcome = await runner.retryMissingArchiveDownload({
                 collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe,
-                modId, fileId,
+                modId, fileId, guard: guardFor(log.collectionModId),
             });
             // code/candidateFile/candidateFiles must overwrite the OLD entry's copies, not just get
             // dropped by spreading ...entry first -- confirmed live this was a real bug: a stale
@@ -2696,6 +2756,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             clearCachedPlan(log.collectionModId);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             if (e.code === 'DOWNLOAD_FAILED') {
                 // Per explicit request -- persisted into the log itself so it's visible on next
                 // view too, not just this one response.
@@ -2735,7 +2796,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
         try {
             const outcome = await runner.forceExtractOffSiteMod({
                 collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe,
-                name,
+                name, guard: guardFor(log.collectionModId),
             });
             const updatedEntry = outcome.kind === 'REBUILD'
                 ? { name: entry.name, targetFolderName: outcome.targetFolderName, archiveName: outcome.archiveName, ...outcome }
@@ -2748,6 +2809,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             clearCachedPlan(log.collectionModId);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             res.status(500).json({ ok: false, error: e.message });
         }
     });
@@ -2776,6 +2838,13 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
         if (!isArchiveMissingStatus(entry)) {
             return res.status(400).json({ error: `This mod's status is "${entry.status}" -- no archive-missing state recorded, refusing to touch it.` });
         }
+        const guard = guardFor(log.collectionModId);
+        try {
+            await guard.assert(runner.findCollectionMod(runner.resolveCollectionInfo(staging, log.collectionModId), { name }));
+        } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
+            return res.status(500).json({ ok: false, error: e.message });
+        }
         let picked;
         try {
             picked = await pickOpenFileAsync({
@@ -2787,6 +2856,8 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
         }
         if (!picked) return res.json({ ok: false, cancelled: true });
         try {
+            // The picker can sit open for a long time: asked again before the file is moved.
+            await guard.assert(runner.findCollectionMod(runner.resolveCollectionInfo(staging, log.collectionModId), { name }));
             runner.importOffSiteArchive({ downloadsDir: downloads, collectionModId: log.collectionModId, name, pickedFilePath: picked });
             // The import mapping just changed for this collection -- see getReusablePlan()'s own
             // comment for the full invalidation list. Before extractImportedOffSiteMod() runs, not
@@ -2794,7 +2865,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             // of whether the extraction attempt below succeeds.
             clearCachedPlan(log.collectionModId);
             const outcome = await runner.extractImportedOffSiteMod({
-                collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe, name,
+                collectionModId: log.collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe, name, guard,
             });
             const updatedEntry = outcome.kind === 'REBUILD'
                 ? { name: entry.name, targetFolderName: outcome.targetFolderName, archiveName: outcome.archiveName, ...outcome }
@@ -2804,6 +2875,7 @@ applyStatusFilter(new Set(initialStatusParam ? initialStatusParam.split(',') : [
             runner.writeLog(full, log);
             res.json({ ok: true, entry: updatedEntry, summary: log.summary });
         } catch (e) {
+            if (answeredByIgnoreCheck(e, res, { full, log, entryIndex })) return;
             res.status(500).json({ ok: false, error: e.message });
         }
     });

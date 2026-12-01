@@ -154,6 +154,44 @@ document.getElementById('vortexRunningRetryBtn').addEventListener('click', () =>
   if (pendingVortexRunningRetry) pendingVortexRunningRetry();
 });
 
+// Update Collection's "Vortex isn't open" question. Same shared-modal shape as showVortexRunningModal.
+// opts: { title, body, primaryLabel (null hides the solid button), onPrimary, onClassic, helpLabel, onHelp }.
+// Every button closes the modal first, then runs its callback.
+let vortexClosedHandlers = {};
+function showVortexClosedModal(opts) {
+  vortexClosedHandlers = opts || {};
+  document.getElementById('vortexClosedTitle').textContent = vortexClosedHandlers.title || "Vortex isn't open";
+  // Text in backticks (a file name) is shown as code. Built as text nodes, never as HTML.
+  const body = document.getElementById('vortexClosedBody');
+  body.textContent = '';
+  (vortexClosedHandlers.body || '').split('`').forEach((part, i) => {
+    if (i % 2 === 0) { body.append(part); return; }
+    const code = document.createElement('code');
+    code.textContent = part;
+    body.append(code);
+  });
+  const start = document.getElementById('vortexClosedStartBtn');
+  start.textContent = vortexClosedHandlers.primaryLabel || 'Start Vortex';
+  start.classList.toggle('hidden', vortexClosedHandlers.primaryLabel === null);
+  const help = document.getElementById('vortexClosedHelpBtn');
+  help.textContent = vortexClosedHandlers.helpLabel || '';
+  help.classList.toggle('hidden', !vortexClosedHandlers.helpLabel);
+  document.getElementById('vortexClosedModal').classList.remove('hidden');
+}
+function hideVortexClosedModal() {
+  document.getElementById('vortexClosedModal').classList.add('hidden');
+}
+window.showVortexClosedModal = showVortexClosedModal;
+window.hideVortexClosedModal = hideVortexClosedModal;
+function vortexClosedClick(key) {
+  const fn = vortexClosedHandlers[key];
+  hideVortexClosedModal();
+  if (fn) fn();
+}
+document.getElementById('vortexClosedStartBtn').addEventListener('click', () => vortexClosedClick('onPrimary'));
+document.getElementById('vortexClosedClassicBtn').addEventListener('click', () => vortexClosedClick('onClassic'));
+document.getElementById('vortexClosedHelpBtn').addEventListener('click', () => vortexClosedClick('onHelp'));
+
 // Canonical showConfirmModal -- moved here from app.js (its only actually-reachable definition;
 // work-through-app.js has an identical-looking copy but it's private inside that file's own IIFE and
 // was never exported to `window`, confirmed by checking its own exports list -- it was never the

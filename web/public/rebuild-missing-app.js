@@ -15,6 +15,7 @@ const rmfState = {
   picked: new Set(), // collectionModId
   collectionsById: new Map(), // collectionModId -> { name, modCount, group }
   rows: [], // flattened scan report rows -- see rmfRenderReport
+  leftAlone: [], // mods where the player's own newer copy stays -- rmfRenderLeftAlone
   selected: new Set(), // row index
   eventSource: null,
   extractEventSource: null,
@@ -577,6 +578,7 @@ function rmfHandleScanEvent(frame) {
 
 function rmfRenderReport(collectionResults, stats, refreshFailures) {
   rmfState.rows = [];
+  rmfState.leftAlone = [];
   rmfState.selected = new Set();
   rmfResetKindFilterToDefault(); // a fresh scan starts clean -- same reset as rmfState.selected above
   const failedCollections = collectionResults.filter((c) => c.error);
@@ -627,6 +629,8 @@ function rmfRenderReport(collectionResults, stats, refreshFailures) {
     for (const mod of c.modsExcepted || []) {
       rmfState.rows.push({ kind: 'excepted', collectionModId: c.collectionModId, collectionName: c.name, ...mod });
     }
+    // The player's own newer copy stays: listed on its own, under the results, whatever else there is to do.
+    for (const mod of c.modsLeftAlone || []) rmfState.leftAlone.push({ collectionName: c.name, ...mod });
     // "mods it couldn't check show up instead of hiding" (2026-09-14) -- server-side
     // scanCollections' own new modsUnchecked bucket, surfaced here instead of silently dropped the
     // way every 'skipped' scanOneMod result used to be. Genuinely needs attention (this tool never
@@ -698,7 +702,31 @@ function rmfRenderReport(collectionResults, stats, refreshFailures) {
       `open Vortex and click <strong>Deploy Mods</strong> afterward.`;
   }
   $g('rmfAllClearCallout').classList.toggle('hidden', !trulyEmpty);
+  rmfRenderLeftAlone();
   rmfRenderRows();
+}
+
+// The two lists of Update Collection's own "your newer copy stays" block, with the same approved words.
+function rmfLeftAloneHtml(list) {
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const rows = (items) => items.map((l) => `<li>${esc(l.name)} <span class="muted">— Installed: ${esc(l.installedVersion || 'unknown')} · In collection: ${esc(l.listedVersion || 'unknown')} (${esc(l.collectionName)})</span></li>`).join('');
+  // one / many: [heading, line under it]; the many heading follows the number.
+  const group = (items, one, many) => {
+    if (items.length === 0) return '';
+    const [heading, line] = items.length === 1 ? one : [`${items.length} ${many[0]}`, many[1]];
+    return `<div class="ucv2-continue-group"><p><strong>${heading}</strong></p><p class="muted">${line}</p><ul>${rows(items)}</ul></div>`;
+  };
+  return group(list.filter((l) => l.why === 'newer-copy'),
+    ['1 installed mod is newer', 'Your copy is newer than the version in this collection. It stays as it is.'],
+    ['installed mods are newer', 'Your copies are newer than the versions in this collection. They stay as they are.'])
+    + group(list.filter((l) => l.why !== 'newer-copy'),
+      ["1 installed mod can't be compared", "The tool can't tell for sure how your copy compares with the version in this collection. Your copy stays as it is. Nothing is installed for it."],
+      ["installed mods can't be compared", "The tool can't tell for sure how your copies compare with the versions in this collection. Your copies stay as they are. Nothing is installed for them."]);
+}
+function rmfRenderLeftAlone() {
+  const box = $g('rmfLeftAlone');
+  box.innerHTML = rmfLeftAloneHtml(rmfState.leftAlone || []);
+  box.classList.toggle('hidden', !box.innerHTML);
 }
 
 // ---------- Filter badges (Select All/Clear Selection's own row-kind filter) ----------
@@ -794,6 +822,13 @@ function rmfBuildExceptionBtn(row) {
 // (something selectable remains), an 'unchecked' row keeps showing in the normal filterable table
 // instead -- this callout is reserved for the moment that table itself hides, so a Couldn't Check
 // row is never simply invisible.
+// A row's reason line. An ignore refusal gets its warning box instead (ignore-warning.js).
+function rmfReasonNode(reason, attrs) {
+  if (!vctIsIgnoreWarning(reason)) return el('div', attrs, reason);
+  const holder = el('div', {});
+  holder.innerHTML = vctIgnoreWarningHtml(reason);
+  return holder;
+}
 function rmfBuildCouldntCheckAttnRow(row, idx) {
   const actions = [];
   // Same skipKind gate the main table's own rmfBuildActionsCell uses -- an unhandled-feature/
@@ -807,7 +842,7 @@ function rmfBuildCouldntCheckAttnRow(row, idx) {
   const row2 = el('div', { class: 'rbc-attn-row' }, [
     el('div', { class: 'rbc-attn-row__main' }, [
       el('div', { class: 'rbc-attn-row__name' }, row.name),
-      el('div', { class: 'rbc-attn-row__why' }, row.reason || 'This mod could not be checked for missing files.'),
+      rmfReasonNode(row.reason || 'This mod could not be checked for missing files.', { class: 'rbc-attn-row__why' }),
     ]),
     el('div', { class: 'rbc-attn-row__actions' }, actions),
   ]);
@@ -1006,7 +1041,7 @@ function rmfBuildMissingCell(row, idx) {
   if (row.kind === 'unchecked') {
     return el('div', { class: 'detail-cell' }, [
       el('span', { class: 'status-pill status-pill--warning' }, "Couldn't check"),
-      el('div', { class: 'muted', style: 'margin-top:4px' }, row.reason || 'This mod could not be checked for missing files.'),
+      rmfReasonNode(row.reason || 'This mod could not be checked for missing files.', { class: 'muted', style: 'margin-top:4px' }),
     ]);
   }
   const wrap = el('div', { class: 'detail-cell' }, [
@@ -1064,7 +1099,8 @@ function rmfBuildActionsCell(row, idx) {
     // (2026-09-14, director's own case: "the only time Download Archive should show up is if there's
     // a network issue"). A real link to the mod's own Nexus files page instead.
     const domain = row.domainName || row.collectionDomainName;
-    if (domain) {
+    // Plain game names only (the server sends nothing else; lib/game-domain.js).
+    if (domain && /^[a-z0-9]+$/i.test(domain)) {
       const link = el('a', { class: 'btn btn--ghost btn--small', href: `https://www.nexusmods.com/${domain}/mods/${row.modId}?tab=files`, target: '_blank', rel: 'noopener' }, 'View files on Nexus');
       actions.appendChild(link);
     } else {
@@ -1329,7 +1365,7 @@ async function rmfDoExtract(indices) {
     // fileId} shape the single-row Download Archive action already sends).
     return row.kind === 'archive-missing'
       ? { kind: 'archive-missing', name: row.name, collectionModId: row.collectionModId, modId: row.modId, fileId: row.fileId }
-      : { kind: 'missing', name: row.name, targetFolderName: row.targetFolderName, archivePath: row.archivePath, files: row.missing, collectionModId: row.collectionModId };
+      : { kind: 'missing', name: row.name, targetFolderName: row.targetFolderName, archivePath: row.archivePath, files: row.missing, collectionModId: row.collectionModId, modId: row.modId, fileId: row.fileId };
   });
   $g('rmfExtractResultsCallout').classList.add('hidden');
   rmfSetExtractingUI(true);
@@ -1937,6 +1973,8 @@ function rmfResetOnEntry() {
   rmfUpdatePickCount();
   rmfState.collectionsById.clear();
   rmfState.rows = [];
+  rmfState.leftAlone = [];
+  rmfRenderLeftAlone();
   rmfState.selected.clear();
   rmfResetKindFilterToDefault();
   rmfRenderStepper(0);

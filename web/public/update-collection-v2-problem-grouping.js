@@ -10,7 +10,7 @@
 // Keep disabled/Dependency warning/Delete archive. Collection rules/record/membership are
 // collection-level (at most one or two entries, each already carrying its own specific message and
 // Retry button) and stay ungrouped, rendered exactly as before.
-const UCV2_GROUPED_PROBLEM_LABELS = ['Update', 'Remove', 'Add', 'Keep disabled', 'Dependency warning', 'Delete archive'];
+const UCV2_GROUPED_PROBLEM_LABELS = ['Update', 'Remove', 'Add', 'Link new download', 'Keep disabled', 'Dependency warning', 'Delete archive'];
 
 // Plain-language heading per grouped category -- drafted here, flagged for a real Gemini pass before
 // being treated as final (queue: apply-problems-grouped-headings-gemini-pass), same as any other
@@ -23,6 +23,7 @@ const UCV2_PROBLEM_GROUP_HEADINGS = {
     Update: "These mods couldn't be updated. Retry them below.",
     Remove: "These mods couldn't be removed. Remove them manually in Vortex.",
     Add: "These mods couldn't be added. Retry them below.",
+    'Link new download': 'Vortex may still list these mods twice. Press Continue Update to finish them.',
     'Keep disabled': "These mods couldn't be set back to Disabled. Disable them manually in Vortex.",
     'Dependency warning': 'These dependency warnings are still waiting to be saved. Continue Update will try again.',
     'Delete archive': "These archives couldn't be deleted. Delete them manually if you no longer need them.",
@@ -31,8 +32,8 @@ const UCV2_PROBLEM_GROUP_HEADINGS = {
 // Cross-cutting hash-mismatch group (2026-09-04, director's own exact wording) -- pulled out of the
 // normal Update/Add grouping by `p.code === 'HASH_MISMATCH'`, REGARDLESS of which operation (Update
 // or Add) it came from. This is now the ONLY way a real HASH_MISMATCH reaches this screen at all:
-// rebuildSingleMod already deletes the mismatched file and tries a real fresh redownload first (see
-// that function's own header comment) -- a mod only lands here once that redownload has ALSO been
+// rebuildSingleMod already tries a real fresh redownload first (nothing is deleted before it: see
+// lib/download-place.js) -- a mod only lands here once that redownload has ALSO been
 // attempted and STILL didn't match, a genuinely persistent/confirmed problem, not a stale-local-copy
 // one. Director's own exact text, shown ONCE for the whole group (not repeated per line) -- a real
 // title + explanation, unlike every other group's single heading line, hence `body` and

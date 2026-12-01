@@ -67,7 +67,7 @@ function createSaveCleanerRouter(config) {
     // The Vortex Bridge version /profiles was actually added in (SCOPE ADDENDUM v0.13.0, confirmed via
     // vortex-bridge/index.js's own header) -- a Vortex Bridge reachable but older than this
     // genuinely doesn't have the endpoint yet, a PERMANENT gap for this session, never a busy/retry
-    // case. Distinct from MIN_BRIDGE_VERSION (this project's own overall floor) -- deliberately not
+    // case. Distinct from the app-wide "Bridge is out of date" rule -- deliberately not
     // reused here, since a version between the two floors legitimately supports this ONE endpoint.
     const PROFILES_ENDPOINT_MIN_VERSION = '0.13.0';
 
@@ -444,12 +444,14 @@ function createSaveCleanerRouter(config) {
     // configured, it shows only that one's backups. ----
     function getAllBackupRoots() {
         const { saveCleanerBackupRoot, saveCleanerBackupRootFO4 } = appConfig.loadConfig();
-        return [saveCleanerBackupRoot, saveCleanerBackupRootFO4].filter(Boolean);
+        // Both games can point at one folder: it is listed, counted and emptied once.
+        const seen = new Map([saveCleanerBackupRoot, saveCleanerBackupRootFO4].filter(Boolean).map((r) => [path.resolve(r).toLowerCase(), r]));
+        return [...seen.values()];
     }
 
     router.get('/backups-info', (req, res) => {
         const roots = getAllBackupRoots();
-        const count = roots.reduce((sum, root) => sum + saveBackups.listSaveBackups(root).length, 0);
+        const count = roots.reduce((sum, root) => sum + saveBackups.listOwnSaveBackups(root).length, 0);
         res.json({ count });
     });
 
@@ -464,7 +466,9 @@ function createSaveCleanerRouter(config) {
         if (roots.length === 0) return res.status(400).json({ error: 'not-configured', message: 'No backup folder is configured.' });
         try {
             const results = roots.map((root) => saveBackups.deleteAllSaveBackups(root));
-            res.json({ deleted: results.reduce((sum, r) => sum + (r.deleted || 0), 0) });
+            // The page counts this list. (Until 2026-12-01 it was sent the lists glued into one piece of text, and
+            // showed that text's length.)
+            res.json({ deleted: results.flatMap((r) => r.deleted), kept: results.flatMap((r) => r.kept) });
         } catch (e) {
             res.status(500).json({ error: e.message });
         }

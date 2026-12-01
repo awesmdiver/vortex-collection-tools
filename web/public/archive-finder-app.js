@@ -120,9 +120,27 @@ async function afLoadStats({ keepFailedLink = false } = {}) {
   $g('afStatsMeta').appendChild(document.createTextNode(' archives indexed · '));
   $g('afStatsMeta').appendChild(el('span', { class: 'accent-count' }, stats.fileCount.toLocaleString()));
   $g('afStatsMeta').appendChild(document.createTextNode(` files matched · last scan ${afFmtDate(stats.lastScanned)}`));
+  afShowCollectionInfo(stats.collectionInfo, stats.collectionNote);
   if (keepFailedLink) return;
   afShowSevenZipMissing(!!stats.sevenZipMissing);
   afShowFailedLink(stats.errorCount);
+}
+
+// Second half of the stats line plus the amber line when Vortex could not be reached at the last refresh.
+function afShowCollectionInfo(info, note) {
+  const meta = $g('afStatsMeta');
+  if (!info) {
+    meta.appendChild(document.createTextNode(' · collection info not updated yet'));
+  } else {
+    meta.appendChild(document.createTextNode(' · '));
+    meta.appendChild(el('span', { class: 'accent-count' }, info.collectionCount.toLocaleString()));
+    meta.appendChild(document.createTextNode(` collection${info.collectionCount === 1 ? '' : 's'} listing `));
+    meta.appendChild(el('span', { class: 'accent-count' }, info.archiveCount.toLocaleString()));
+    meta.appendChild(document.createTextNode(` archive${info.archiveCount === 1 ? '' : 's'} · collection info updated ${afFmtDate(info.updatedAt)}`));
+  }
+  const box = $g('afCollectionNote');
+  box.textContent = note ? `⚠️ ${note}` : '';
+  box.classList.toggle('hidden', !note);
 }
 
 function afShowFailedLink(count) {
@@ -210,6 +228,8 @@ let afLastMidScanStats = 0;
 
 $g('afRescanBtn').addEventListener('click', async () => {
   $g('afRescanBtn').disabled = true;
+  $g('afCollectionInfoBtn').disabled = true;
+  $g('afScanLoading').innerHTML = '<span class="spinner"></span> Scanning&hellip;';
   const wrap = $g('afScanProgressWrap');
   wrap.classList.remove('hidden');
   $g('afScanProgressBar').style.width = '0%';
@@ -229,6 +249,7 @@ $g('afRescanBtn').addEventListener('click', async () => {
     if (e.status !== 409) {
       afHandleError(e);
       $g('afRescanBtn').disabled = false;
+      $g('afCollectionInfoBtn').disabled = false;
       $g('afScanLoading').classList.add('hidden');
       return;
     }
@@ -238,6 +259,26 @@ $g('afRescanBtn').addEventListener('click', async () => {
   const es = new EventSource('/api/archive-finder/scan/events');
   afScanEventSource = es;
   es.onmessage = (msg) => afHandleScanEvent(JSON.parse(msg.data));
+});
+
+// "Update collection info": refreshes only which collections list each archive (no archive is read).
+$g('afCollectionInfoBtn').addEventListener('click', async () => {
+  $g('afCollectionInfoBtn').disabled = true;
+  $g('afRescanBtn').disabled = true;
+  $g('afScanLoading').innerHTML = '<span class="spinner"></span> Updating collection info&hellip;';
+  $g('afScanLoading').classList.remove('hidden');
+  $g('afCriticalError').classList.add('hidden');
+  try {
+    await afApi('POST', '/api/archive-finder/collections/refresh');
+    await afLoadStats({ keepFailedLink: true });
+    afRunSearch();
+  } catch (e) {
+    afHandleError(e);
+  } finally {
+    $g('afCollectionInfoBtn').disabled = false;
+    $g('afRescanBtn').disabled = false;
+    $g('afScanLoading').classList.add('hidden');
+  }
 });
 
 $g('afSkipArchiveBtn').addEventListener('click', () => {
@@ -251,7 +292,7 @@ $g('afStopScanBtn').addEventListener('click', () => {
 
 function afHandleScanEvent(frame) {
   if (frame.type === 'progress') {
-    if (frame.phase === 'listing') {
+    if (frame.phase === 'listing' || frame.phase === 'collections') {
       $g('afScanProgressText').textContent = frame.message;
     } else {
       const pct = frame.total ? Math.round((frame.current / frame.total) * 100) : 100;
@@ -285,6 +326,7 @@ function afHandleScanEvent(frame) {
     }
     $g('afScanProgressBar').style.width = '100%';
     $g('afRescanBtn').disabled = false;
+    $g('afCollectionInfoBtn').disabled = false;
     $g('afScanLoading').classList.add('hidden');
     if (afScanEventSource) { afScanEventSource.close(); afScanEventSource = null; }
     afLoadStats();
@@ -298,6 +340,7 @@ function afHandleScanEvent(frame) {
       $g('afScanProgressText').textContent = frame.message || 'Scan failed.';
     }
     $g('afRescanBtn').disabled = false;
+    $g('afCollectionInfoBtn').disabled = false;
     $g('afScanLoading').classList.add('hidden');
     if (afScanEventSource) { afScanEventSource.close(); afScanEventSource = null; }
   }
@@ -394,7 +437,7 @@ function afGroupFileRows(rows) {
   let current = null;
   for (const row of rows) {
     if (!current || current.archivePath !== row.archivePath) {
-      current = { archivePath: row.archivePath, archiveName: row.archiveName, items: [] };
+      current = { archivePath: row.archivePath, archiveName: row.archiveName, collections: row.collections || [], items: [] };
       groups.push(current);
     }
     current.items.push(row);
@@ -425,7 +468,7 @@ function afAllFileItems() {
 // benefit from collapsing it back down.
 function afSelectedOnlyUnits() {
   return Array.from(afState.selected.values()).map((item) => ({
-    archivePath: item.archivePath, archiveName: item.archiveName, items: [item],
+    archivePath: item.archivePath, archiveName: item.archiveName, collections: item.collections || [], items: [item],
   }));
 }
 
@@ -548,6 +591,16 @@ function afCopyToClipboard(text, btn) {
   }
 }
 
+// "Found in collection" cell: every collection that lists the archive, on one line (ellipsis), a count when
+// there is more than one, and the full list on hover. None at all is a muted "None".
+function afBuildCollectionCell(collections) {
+  if (!collections || !collections.length) return el('span', { class: 'muted' }, 'None');
+  const names = collections.map((c) => (c.version ? `${c.name} (${c.version})` : c.name));
+  const kids = [el('span', { class: 'af-coll-names' }, collections.map((c) => c.name).join(', '))];
+  if (collections.length > 1) kids.push(el('span', { class: 'accent-count' }, String(collections.length)));
+  return el('div', { class: 'af-coll-cell', title: names.join('\n') }, kids);
+}
+
 // Shared "readable name + hover-revealed copy-full-path button" cell, used by both a plain file
 // row's own archive column and a group row's archive column.
 function afBuildArchiveCell(archiveName) {
@@ -590,7 +643,7 @@ function afApplyShiftRange(fromCb, toCb, checked) {
 
 function afBuildFileRow(row, indented) {
   const key = AF_ITEM_KEY(row.archivePath, row.internalPath);
-  const item = { archivePath: row.archivePath, internalPath: row.internalPath, fileName: row.fileName, archiveName: row.archiveName };
+  const item = { archivePath: row.archivePath, internalPath: row.internalPath, fileName: row.fileName, archiveName: row.archiveName, collections: row.collections || [] };
   const checkbox = el('input', { type: 'checkbox' });
   if (afState.selected.has(key)) checkbox.checked = true;
 
@@ -599,6 +652,7 @@ function afBuildFileRow(row, indented) {
     el('td', {}, row.fileName),
     el('td', { class: 'col-ext' }, row.extension),
     el('td', {}, indented ? '' : [afBuildArchiveCell(row.archiveName)]),
+    el('td', {}, indented ? '' : [afBuildCollectionCell(row.collections)]),
   ]);
   tr.dataset.key = key;
   tr.classList.toggle('selected', checkbox.checked);
@@ -635,6 +689,7 @@ function afBuildGroupRow(group) {
     el('td', {}, [toggleBtn]),
     el('td', { class: 'col-ext' }, [el('span', { class: 'muted' }, '—')]),
     el('td', {}, [afBuildArchiveCell(group.archiveName)]),
+    el('td', {}, [afBuildCollectionCell(group.collections)]),
   ]);
   tr.classList.toggle('selected', groupCheckbox.checked);
 
@@ -751,6 +806,7 @@ function afRenderArchiveResultsPage(rows) {
       el('span', {}, row.archiveName),
       el('span', { class: 'muted', style: 'margin-left: 10px;' }, afFmtSize(row.size)),
     ];
+    if (row.collections && row.collections.length) children.push(el('span', { class: 'muted af-coll-inline', title: row.collections.map((c) => c.name).join('\n') }, `In collection: ${row.collections.map((c) => c.name).join(', ')}`));
     if (row.scanError) children.push(el('span', { class: 'badge badge--critical', style: 'margin-left: 10px;', title: row.scanError }, 'unreadable'));
     const li = el('li', {}, children);
     if (!row.scanError) {

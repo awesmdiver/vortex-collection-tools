@@ -28,6 +28,7 @@ const express = require('express');
 const { listPickableCollections, scanCollections, scanOneMod, loadIgnoredAndKnownIds } = require('../lib/missing-files-scan');
 const { loadCollection } = require('../lib/collection-parser');
 const { resolveDomainDownloadsDir } = require('../lib/archive-locator');
+const { plainGameDomain } = require('../lib/game-domain');
 const { findSevenZip } = require('../lib/sevenzip');
 const { extractResolvedFiles } = require('../lib/extract-resolved-files');
 const { existsPlainOrGhosted } = require('../lib/ghost-files');
@@ -35,11 +36,13 @@ const modExceptionStore = require('../lib/mod-exception-store');
 const nexusModDownload = require('../lib/nexus-mod-download');
 const nexusCollectionDownload = require('../lib/nexus-collection-download');
 const runner = require('../lib/collection-runner');
+const { createWriteGuard, RUN_REUSE_MS } = require('../lib/rebuild-write-guard');
 const { pickOpenFileAsync } = require('../lib/vortex-sync/win-dialog');
 const syncLib = require('../lib/vortex-sync/lib');
 const bridgeClient = require('../lib/vortex-bridge-client');
 const { withHealthCheckPaused } = require('../lib/health-check-pause');
 const appConfig = require('../lib/app-config');
+const { isAutoDownloadOn } = require('../lib/auto-download-setting');
 const { detectFomodChoiceNeed, buildFomodChoicesFromPicks } = require('../lib/fomod-picker-data');
 const { buildLiveIdentityIndex, resolveLiveModId, loadLiveModsData, savePicksToVortex } = require('../lib/vortex-live-fomod-choices');
 const lastFixedState = require('../lib/rebuild-missing-last-fixed-state');
@@ -65,6 +68,13 @@ function createRebuildMissingRouter(config) {
         res.status(400).json({ error: 'not-configured', message: 'Set up the staging and downloads folders under Settings first.' });
         return false;
     }
+
+    // The ignore check every writing action goes through (lib/rebuild-write-guard.js): the rules are read again, live
+    // when Vortex is open. A batch passes one guard that reuses an answer for a few seconds.
+    function guardFor(collectionModId, reuseMs = 0) {
+        return createWriteGuard({ collectionModId, stagingDir: staging, stateDir: state, reuseMs });
+    }
+    const guardStatus = (e) => (e.code === 'MOD_IGNORED' || e.code === 'RULES_UNREADABLE' ? 409 : null);
 
     // Best-effort display name for a collectionModId, for the "refreshing from Nexus…" progress line
     // (queue: rebuild-missing-batch-refresh-toggle) -- fires BEFORE scanCollections itself runs (which
@@ -455,7 +465,7 @@ function createRebuildMissingRouter(config) {
                 // resolveSlugForCollection above) since the "isolate the collections that failed"
                 // behavior below is genuinely batch/RMF-specific, not something Rebuild Collection's
                 // own single-collection computePlan() needs.
-                const { ignoredMatchers, knownVortexModIdsByCollection, otherVersionsByModIdByCollection, unreadableCollections } =
+                const { ignoredMatchers, knownVortexModIdsByCollection, otherVersionsByModIdByCollection, notPickedByCollection, leftAloneByCollection, unreadableCollections } =
                     await loadIgnoredAndKnownIds(collectionModIds, { stagingDir: staging, state, bridgeAvailable });
                 for (const [collectionModId, message] of unreadableCollections) {
                     console.error(`[rebuild-missing-routes] /scan: could not read Vortex's mod data for "${collectionModId}" -- excluding it from this scan rather than guessing: ${message}`);
@@ -483,7 +493,7 @@ function createRebuildMissingRouter(config) {
 
                 const collectionResults = await scanCollections(scannableCollectionIds, {
                     stagingDir: staging, downloadsDir: downloads, sevenZipExe, ignoredMatchers, exceptionMatcher,
-                    knownVortexModIdsByCollection, otherVersionsByModIdByCollection, bridgeAvailable,
+                    knownVortexModIdsByCollection, otherVersionsByModIdByCollection, notPickedByCollection, leftAloneByCollection, bridgeAvailable,
                     onProgress: (p) => emitIfCurrent({ type: 'mod-scanned', ...p }),
                 });
                 // Add the excluded collections back into the report, in the SAME {collectionModId,
@@ -511,7 +521,7 @@ function createRebuildMissingRouter(config) {
                 // actually Nexus-hosted (an off-site mod can also land on NOT_FOUND/HASH_MISMATCH --
                 // see rebuild-mod.js's own classifyMod) is caught by resolveAndDownloadArchive's own
                 // existing 'not-nexus' check below and just skipped, not treated as a failure.
-                const { downloadMissingArchives: autoDownloadEnabled } = appConfig.loadConfig();
+                const autoDownloadEnabled = isAutoDownloadOn();
                 const eligibleArchiveMissing = [];
                 for (const c of collectionResults) {
                     if (c.error) continue;
@@ -608,8 +618,8 @@ function createRebuildMissingRouter(config) {
     // file could be missing-then-not-missing for a reason other than THIS call's own extraction
     // (already fixed, fixed by something else, a ghost file appearing) is handled the same correct
     // way with no further client-side changes.
-    async function extractOneMod(item) {
-        const { name, targetFolderName, archivePath, files } = item || {};
+    async function extractOneMod(item, guard = null) {
+        const { name, targetFolderName, archivePath, files, collectionModId } = item || {};
         if (!targetFolderName || !archivePath || !Array.isArray(files) || files.length === 0) {
             return { name, ok: false, error: 'Incomplete request.' };
         }
@@ -624,6 +634,13 @@ function createRebuildMissingRouter(config) {
         const stillMissing = files.filter((f) => !existsPlainOrGhosted(stagingModDir, f.destination));
         if (stillMissing.length === 0) {
             return { name, ok: true, extracted: [], stillMissing: [], note: 'Already fixed -- nothing was actually missing anymore.' };
+        }
+        // The scan's answer can be old: which collection entry this row is, and whether it is ignored now.
+        try {
+            if (!collectionModId) return { name, ok: false, error: 'Incomplete request.' };
+            await (guard || guardFor(collectionModId)).assert(runner.findCollectionMod(runner.resolveCollectionInfo(staging, collectionModId), item), targetFolderName);
+        } catch (e) {
+            return { name, ok: false, error: e.message, ignored: e.code === 'MOD_IGNORED' || undefined };
         }
         // Shared scratch-extract-then-copy (2026-09-14, "share one install and extraction engine")
         // -- used to run its own separate copy of this exact sequence, scratching under os.tmpdir()
@@ -694,6 +711,12 @@ function createRebuildMissingRouter(config) {
                 // judgment call in rebuild-missing-last-fixed-state.js's own header.
                 const fixedCollectionIds = new Set();
                 const total = items.length;
+                const guards = new Map(); // one per collection in this batch
+                const batchGuard = (id) => {
+                    if (!id) return null;
+                    if (!guards.has(id)) guards.set(id, guardFor(id, RUN_REUSE_MS));
+                    return guards.get(id);
+                };
                 for (let index = 0; index < items.length; index += 1) {
                     const item = items[index];
                     let result;
@@ -727,7 +750,7 @@ function createRebuildMissingRouter(config) {
                             result = { name: item.name, ok: false, error: e.message };
                         }
                     } else {
-                        result = await extractOneMod(item);
+                        result = await extractOneMod(item, batchGuard(item.collectionModId));
                     }
                     results.push(result);
                     if (result.ok && result.extracted?.length > 0 && item.collectionModId) {
@@ -784,6 +807,8 @@ function createRebuildMissingRouter(config) {
         // both the failure path (an error was caught and turned into a JSON response, but never
         // written to console) and the "downloaded, but the file still doesn't resolve everything" path
         // were completely silent.
+        const guard = guardFor(collectionModId);
+        await guard.assert(mod); // before anything is downloaded
         console.log(`[rebuild-missing-routes] downloading: "${mod.name}" (modId=${modId}, fileId=${fileId}, collection="${collectionModId}")`);
         const apiKey = providedApiKey || nexusModDownload.resolveApiKey();
         if (!skipPremiumCheck) {
@@ -802,14 +827,14 @@ function createRebuildMissingRouter(config) {
         // collection's domain unconditionally asked the Nexus API for modId 106393 under the WRONG
         // game, which genuinely doesn't exist there -- that's the real cause of the "Mod not
         // available" 403, not a Nexus-side problem.
-        const gameDomain = mod.domainName || collection.info?.domainName;
+        const gameDomain = plainGameDomain(mod.domainName) || plainGameDomain(collection.info?.domainName) || 'skyrimspecialedition';
         // Same per-mod resolution on the FILESYSTEM side as gameDomain is for the API side -- a
         // cross-listed mod's archive belongs in ITS OWN domain's downloads folder (a sibling of the
         // configured one), not the collection-wide one. See resolveDomainDownloadsDir's own header
         // comment -- this is the other half of the same real bug (confirmed live 2026-08-25).
         const destDir = resolveDomainDownloadsDir(downloads, mod.domainName);
         try {
-            await nexusModDownload.downloadModArchive({ apiKey, gameDomain, source: mod.source, destDir });
+            await nexusModDownload.downloadModArchive({ apiKey, gameDomain, source: mod.source, destDir, stagingDir: staging });
             console.log(`[rebuild-missing-routes] downloading: "${mod.name}" downloaded successfully to ${destDir}.`);
         } catch (e) {
             console.warn(`[rebuild-missing-routes] downloading: "${mod.name}" FAILED: ${e.message}`);
@@ -867,7 +892,7 @@ function createRebuildMissingRouter(config) {
             onPhase?.('extracting');
             extractResult = await extractOneMod({
                 name: result.name, targetFolderName: result.targetFolderName,
-                archivePath: result.archivePath, files: result.missing,
+                archivePath: result.archivePath, files: result.missing, collectionModId, modId, fileId,
             });
             if (extractResult.ok) {
                 console.log(`[rebuild-missing-routes] downloadThenExtract: "${mod.name}" auto-extract after download succeeded (${extractResult.extracted.length} file(s)).`);
@@ -961,7 +986,7 @@ function createRebuildMissingRouter(config) {
         try {
             const outcome = await runner.installOpenFomodMod({
                 collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe, modId, fileId, picks,
-                ignoreFomodValidation: !!ignoreFomodValidation,
+                ignoreFomodValidation: !!ignoreFomodValidation, guard: guardFor(collectionModId),
             });
             // installOpenFomodMod()'s own REBUILD shape flattens rebuildMod()'s result fields (status,
             // detail, ...) directly onto the outcome -- destructured out here so `mod`/`choices` (only
@@ -1010,7 +1035,7 @@ function createRebuildMissingRouter(config) {
                 }
             }
         } catch (e) {
-            res.status(e.code === 'NOT_A_FOMOD' ? 409 : 500).json({ error: e.message });
+            res.status(guardStatus(e) || (e.code === 'NOT_A_FOMOD' ? 409 : 500)).json({ error: e.message });
         }
     });
 
@@ -1022,7 +1047,7 @@ function createRebuildMissingRouter(config) {
             res.json({ result: outcome.result });
         } catch (e) {
             const statusByCode = { 'bad-request': 400, 'not-found': 404, 'not-nexus': 400, 'not-premium': 400, 'download-failed': 500 };
-            const status = statusByCode[e.code] || 500;
+            const status = guardStatus(e) || statusByCode[e.code] || 500;
             res.status(status).json(e.code === 'not-premium' ? { error: 'not-premium', message: e.message } : { error: e.message });
         }
     });
@@ -1042,6 +1067,14 @@ function createRebuildMissingRouter(config) {
         if (!requireConfigured(res)) return;
         const { collectionModId, name } = req.body || {};
         if (!collectionModId || !name) return res.status(400).json({ error: 'collectionModId and name are required.' });
+        // Asked before the picker opens, and again before the picked file is moved.
+        const guard = guardFor(collectionModId);
+        const assertImport = () => guard.assert(runner.findCollectionMod(runner.resolveCollectionInfo(staging, collectionModId), { name }));
+        try {
+            await assertImport();
+        } catch (e) {
+            return res.status(guardStatus(e) || 500).json({ ok: false, error: e.message });
+        }
         let picked;
         try {
             picked = await pickOpenFileAsync({
@@ -1053,9 +1086,10 @@ function createRebuildMissingRouter(config) {
         }
         if (!picked) return res.json({ ok: false, cancelled: true });
         try {
+            await assertImport();
             runner.importOffSiteArchive({ downloadsDir: downloads, collectionModId, name, pickedFilePath: picked });
             const outcome = await runner.extractImportedOffSiteMod({
-                collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe, name,
+                collectionModId, stagingDir: staging, downloadsDir: downloads, sevenZipExe, name, guard,
             });
             // "Last dealt with" (queue: rebuild-missing-last-fixed) -- same real-fix bar every other
             // successful-restore path in this router already applies (a REBUILD is a genuine write to
@@ -1063,7 +1097,7 @@ function createRebuildMissingRouter(config) {
             if (outcome.kind === 'REBUILD') lastFixedState.markFixed(collectionModId);
             res.json({ ok: true, outcome });
         } catch (e) {
-            res.status(500).json({ ok: false, error: e.message });
+            res.status(guardStatus(e) || 500).json({ ok: false, error: e.message });
         }
     });
 

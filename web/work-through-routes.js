@@ -62,7 +62,7 @@ function resolveKindFor(m) {
 
 function createWorkThroughRouter() {
     const router = express.Router();
-    const logsDir = appConfig.getLogsDir('rebuild-collection');
+    const logsDir = appConfig.getRebuildReportsDir();
 
     router.get('/list', (req, res) => {
         const { collections } = getCurrentIssues(logsDir);

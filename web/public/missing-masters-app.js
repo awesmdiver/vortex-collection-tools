@@ -47,6 +47,12 @@ async function mmApi(method, path, body) {
 
 // retryFn (queue: vortex-retry-noop-sweep): same fix as rebuild-missing-app.js's own rmfHandleError
 // (b3eb0c7) -- Try Again used to always call a hardcoded no-op here too.
+function mmWarningBody(message) {
+  const body = el('div', { class: 'callout__body callout__body--icon' });
+  body.innerHTML = vctWarningParagraphs(message); // escaped there
+  return body;
+}
+
 function mmHandleError(e, retryFn) {
   $g('mmLoading').classList.add('hidden');
   // Same convention as cleanup-app.js's cleanupHandleError -- Vortex running is a normal
@@ -61,6 +67,7 @@ function mmHandleError(e, retryFn) {
   }
   const box = $g('mmCriticalError');
   box.textContent = '';
+  box.className = 'callout callout--critical hidden';
   // fetch() itself throws a bare TypeError when it can't even reach the server (the process isn't
   // listening) -- distinct from mmApi's own Error for a real HTTP error response from a server
   // that IS running. The raw TypeError message ("Failed to fetch") is a developer-facing browser
@@ -72,6 +79,11 @@ function mmHandleError(e, retryFn) {
       el('strong', {}, 'Refresh'),
       ' won’t work until the server is running again.',
     ]));
+  } else if (vctIsIgnoreWarning(e.message)) {
+    // An ignore refusal is a warning: same title, one triangle, the paragraphs under the title's words.
+    box.className = 'callout callout--warning hidden';
+    box.appendChild(el('div', { class: 'callout__title' }, '\u26a0\ufe0f Couldn\'t load missing masters'));
+    box.appendChild(mmWarningBody(e.message));
   } else {
     box.innerHTML = '';
     box.appendChild(el('div', { class: 'callout__title' }, '🛑 Couldn\'t load missing masters'));
@@ -101,6 +113,8 @@ const MM_STATUS = {
   // as a different shape breaking the consistency). The rocket still appears in the callout title
   // below, a different, larger context where it reads fine.
   'ready-to-deploy': { icon: '\u{1F7E2}', label: 'Pending', badgeClass: 'badge--success', cardClass: 'mm-row--success' },
+  // Restored, but the mod stays switched off in Vortex: a deploy alone does nothing for it, so it is not Pending.
+  'switched-off': { icon: '\u{26AA}', label: 'Switched off', badgeClass: 'badge--neutral', cardClass: 'mm-row--soft' },
   // Recognized ESLifier swap -- a calmer, muted tier BELOW warning (see mmDisplayStatus below for
   // when this applies). White circle, not a colored one -- confirmed real-world precedent above
   // (ready-to-deploy's own comment): same dot SHAPE as the other three keeps the visual family
@@ -176,7 +190,7 @@ function mmIsDummyPending(master) {
 }
 
 function mmDisplayStatus(master) {
-  if (master.readyToDeploy) return 'ready-to-deploy';
+  if (master.readyToDeploy) return master.switchedOff ? 'switched-off' : 'ready-to-deploy';
   if (mmIsDummyPending(master)) return 'ready-to-deploy';
   if (mmIsEslifierSwap(master)) return 'eslifier-swap';
   return master.status;
@@ -403,11 +417,13 @@ const mmLocallyFixed = new Map();
 
 function mmApplyLocalFixes() {
   for (const m of mmLastProblemMasters) {
+    if (m.restored) m.restoredViaBridge = true; // the server remembers its restores, so a reload keeps this
     const how = mmLocallyFixed.get(m.name);
     if (!how) continue;
     m.readyToDeploy = true;
-    if (how === 'restored') m.restoredViaBridge = true;
-    else m.enabledViaBridge = true;
+    if (how === 'enabled') { m.enabledViaBridge = true; continue; }
+    m.restoredViaBridge = true;
+    if (!m.restored) m.switchedOff = how === 'restored-off'; // the server's answer is newer, when it gives one
   }
 }
 
@@ -559,7 +575,7 @@ function mmShowRestoreConfirm(master, match, btn) {
   summary.appendChild(el('dt', {}, 'Extract to'));
   summary.appendChild(el('dd', {}, [targetFolderName, ' ', el('span', { class: 'badge badge--success' }, 'New folder')]));
   summary.appendChild(el('dt', {}, 'Then'));
-  summary.appendChild(el('dd', {}, 'Added to Vortex and enabled'));
+  summary.appendChild(el('dd', {}, 'Added to Vortex and switched on. If Vortex still has a record that you switched it off, it stays off.'));
   $g('mmRestoreConfirmModal').classList.remove('hidden');
 }
 
@@ -605,6 +621,11 @@ function mmShowRestoreResult(master, result) {
   if (!result.ok) {
     box.className = 'callout callout--warning';
     box.appendChild(el('div', { class: 'callout__title' }, '\u26a0\ufe0f Restore failed'));
+    // An ignore refusal: its paragraphs line up under the title's words, under the one triangle.
+    if (!result.rebuild && vctIsIgnoreWarning(result.error)) {
+      box.appendChild(mmWarningBody(result.error));
+      return;
+    }
     // A rebuild-engine result gets this app's OWN existing wording for these cases -- in
     // particular SKIP_OPEN_FOMOD ("this mod's installer requires choices that weren't saved"),
     // which is exactly the situation Restore now refuses to guess at. Reused rather than
@@ -616,8 +637,11 @@ function mmShowRestoreResult(master, result) {
     return;
   }
   box.className = 'callout callout--success';
-  box.appendChild(el('div', { class: 'callout__title' }, '\ud83d\ude80 Mod restored and enabled in Vortex'));
-  box.appendChild(el('p', {}, 'All files were extracted to your staging folder and the mod has been switched on in Vortex. Run a deploy to apply these changes to your game.'));
+  // A mod that was switched off before stays switched off, and the box says so.
+  box.appendChild(el('div', { class: 'callout__title' }, result.keptDisabled ? '\ud83d\ude80 Mod restored (kept switched off)' : '\ud83d\ude80 Mod restored and enabled in Vortex'));
+  box.appendChild(el('p', {}, result.keptDisabled
+    ? 'All files were unpacked to your staging folder. This mod was switched off in Vortex, so it stays off.'
+    : 'All files were extracted to your staging folder and the mod has been switched on in Vortex. Run a deploy to apply these changes to your game.'));
   // A ".ghost" sibling means the user deliberately turned that plugin off inside Vortex. Those files
   // were left alone rather than silently re-enabled -- and saying so matters, because otherwise the
   // restore looks like it quietly skipped part of the mod.
@@ -637,7 +661,9 @@ function mmShowRestoreResult(master, result) {
   // Same landing state as Enable -- fixed, but Vortex hasn't deployed it yet. No new state invented.
   master.readyToDeploy = true;
   master.restoredViaBridge = true;
-  mmLocallyFixed.set(master.name, 'restored');
+  master.switchedOff = !!result.keptDisabled;
+  mmLocallyFixed.set(master.name, result.keptDisabled ? 'restored-off' : 'restored');
+  mmApplyLocalFixes(); // the background poll may have replaced the list while the restore ran
   mmRenderSummaryBadges();
   mmRenderMasterList();
   mmRenderDeployBanners();
@@ -913,7 +939,12 @@ function mmRenderMasterRow(master) {
   // A rebuild already succeeded (the file is back in staging) -- the only remaining step is Vortex
   // itself deploying it, not a real problem this app can fix any further. Green/success, matching
   // the badge override above.
-  if (master.readyToDeploy) {
+  if (master.readyToDeploy && master.switchedOff) {
+    children.push(el('div', { class: 'callout callout--success' }, [
+      el('div', { class: 'callout__title' }, '🚀 Restored (kept switched off)'),
+      el('p', {}, 'This mod is restored. It stays switched off in Vortex, as it was before. If you want it in your game, switch it on in Vortex. Then deploy your mods.'),
+    ]));
+  } else if (master.readyToDeploy) {
     const callout = el('div', { class: 'callout callout--success' }, [
       el('div', { class: 'callout__title' }, '🚀 Ready to Deploy'),
       // Same state, same badge, same title -- but the opening sentence has to match how the row
@@ -922,7 +953,7 @@ function mmRenderMasterRow(master) {
       // Vortex's own plugin flag changed. The deploy half is identical either way, which is the part
       // that matters. NEW COPY, flagged for a pass -- see the handoff.
       el('p', {}, master.restoredViaBridge
-        ? 'This mod is restored and switched on in Vortex. Deploy your mods in Vortex to finish applying it — this will clear automatically once deployment finishes.'
+        ? 'This mod is restored and switched on in Vortex. Deploy your mods in Vortex to apply it to your game. This note will clear automatically once deployment finishes.'
         : master.enabledViaBridge
         ? 'This plugin is switched back on in Vortex — nothing else to do. This row clears itself in a moment.'
         : 'This mod’s files are back in staging. Deploy your mods in Vortex to finish moving them into the game — this will clear automatically once deployment finishes.'),
@@ -957,7 +988,7 @@ function mmRenderSummaryBadges() {
   // Fixed severity order (critical, warning, soft/acknowledged, success) rather than
   // Object.entries' insertion order, so pills don't reshuffle position as counts change from one
   // scan to the next.
-  for (const key of ['missing', 'present-but-inactive', 'eslifier-swap', 'ready-to-deploy']) {
+  for (const key of ['missing', 'present-but-inactive', 'switched-off', 'eslifier-swap', 'ready-to-deploy']) {
     if (!counts[key]) continue;
     const status = MM_STATUS[key];
     const active = mmStatusFilter.has(key);
@@ -1437,6 +1468,7 @@ async function mmDoRebuild() {
         // can't be found for some reason.
         const box = $g('mmCriticalError');
         box.textContent = '';
+        box.className = 'callout callout--critical';
         box.appendChild(el('div', { class: 'callout__title' }, '🛑 Rebuild Failed'));
         box.appendChild(el('p', {}, mmDescribeRebuildFailure(result)));
         box.classList.remove('hidden');

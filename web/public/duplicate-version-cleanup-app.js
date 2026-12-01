@@ -47,7 +47,12 @@ function dvcHandleError(e) {
   const title = (e.body && e.body.error === 'bridge-unavailable') ? '🛑 Vortex Connection Required'
     : (e.body && e.body.error === 'not-configured') ? '🛑 Setup Required'
       : '🛑 Something Went Wrong';
-  box.innerHTML = `<div class="callout__title">${escHtmlDvc(title)}</div><p>${escHtmlDvc(e.message)}</p>`;
+  // An ignore refusal is a warning: one triangle, the paragraphs under the title's words.
+  const warning = vctIsIgnoreWarning(e.message);
+  box.className = `callout callout--${warning ? 'warning' : 'critical'}`;
+  box.innerHTML = warning
+    ? `<div class="callout__title">${escHtmlDvc(title.replace(/^🛑/, '⚠️'))}</div><div class="callout__body">${vctWarningParagraphs(e.message)}</div>`
+    : `<div class="callout__title">${escHtmlDvc(title)}</div><p>${escHtmlDvc(e.message)}</p>`;
   box.classList.remove('hidden');
 }
 function dvcHideCriticalError() { $g('dvcCriticalError').classList.add('hidden'); }
@@ -314,7 +319,7 @@ function dvcRowLine(name, ok, error, skipped, oneEntry, reason) {
   // The check line comes from a fresh read of Vortex, never from the calls' own answers.
   const check = skipped ? '' : (oneEntry === true ? DVC_ONE_ENTRY_NOW : (oneEntry === false && reason ? reason : ''));
   div.innerHTML = `<div><div class="apply-row__name">${icon} ${escHtmlDvc(name)}</div>`
-    + (error ? `<div class="apply-row__step">${escHtmlDvc(error)}</div>` : '')
+    + (error ? (vctIsIgnoreWarning(error) ? vctIgnoreWarningHtml(error) : `<div class="apply-row__step">${escHtmlDvc(error)}</div>`) : '')
     + (check && check !== error ? `<div class="apply-row__step">${escHtmlDvc(check)}</div>` : '') + '</div>';
   return div;
 }

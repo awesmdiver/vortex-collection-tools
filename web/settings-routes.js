@@ -13,47 +13,15 @@ const appConfig = require('../lib/app-config');
 const { pickFolderAsync } = require('../lib/vortex-sync/win-dialog');
 const { findVortexManagedConflict } = require('../lib/vortex-managed-paths');
 const bridgeClient = require('../lib/vortex-bridge-client');
+const { createBridgeUpdate } = require('./bridge-update-routes');
 const { version: TOOL_VERSION } = require('../package.json');
 const syncLib = require('../lib/vortex-sync/lib');
 const saveScan = require('../lib/save-cleaner-scan');
 const appDataManager = require('../lib/app-data-manager');
+const collectionRunner = require('../lib/collection-runner');
+const { isAutoDownloadOn, refreshPremium } = require('../lib/auto-download-setting');
 const { createSseSession } = require('./sse-session');
-
-// App Data (2026-09-14, "split Logs from App Data"): this used to filter for
-// /^rebuild-.+\.json$/ specifically, because that pattern was the ONLY thing this project ever
-// wrote under logsDir -- which meant "Delete all logs" actually deleted Rebuild Collection's own
-// run reports (Resume/Retry/Stats history), not troubleshooting logs at all. Those reports now live
-// under App Data (getAppDataDir('rebuild-collection/reports')), never under logsDir -- so logsDir is
-// finally what its name always claimed: troubleshooting-only (the app log, Merge Plugins failure
-// logs, and any future tool's own). Deleting EVERYTHING under it, recursively across every tool's
-// own subfolder, is now genuinely harmless, so no filename pattern is needed any more.
-function listLogFiles(dir) {
-    let entries;
-    try {
-        entries = fs.readdirSync(dir, { withFileTypes: true, recursive: true });
-    } catch {
-        return [];
-    }
-    return entries.filter((e) => e.isFile()).map((e) => path.join(e.parentPath || e.path, e.name));
-}
-
-// Every real backup-run folder this project ever creates is named "<collectionModId>-<runTimestamp>"
-// (see lib/collection-runner.js's runBackup(), and pruneOldBackups()'s own "<collectionModId>-"
-// prefix match) where runTimestamp is `new Date().toISOString().replace(/[:.]/g, '-')`, e.g.
-// "...-2026-07-24T18-26-16-750Z". The "Delete all backups" button below matches this suffix before
-// touching anything -- a safety net so a misconfigured backupRoot (accidentally pointed at a shared/
-// reused folder) can't have unrelated content wiped by this one-click destructive action.
-const BACKUP_RUN_DIR_PATTERN = /-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z$/;
-
-function listBackupRunDirs(backupRoot) {
-    let entries;
-    try {
-        entries = fs.readdirSync(backupRoot, { withFileTypes: true });
-    } catch {
-        return [];
-    }
-    return entries.filter((e) => e.isDirectory() && BACKUP_RUN_DIR_PATTERN.test(e.name)).map((e) => e.name);
-}
+const { KEEP_DAYS_CHOICES, findToolLogs } = require('../lib/log-cleanup');
 
 const PATH_FIELDS = ['staging', 'downloads', 'backupRoot', 'syncBackupRoot', 'state', 'logsDir', 'appDataDir', 'skyrimDataDir', 'pluginsListDir', 'dummyMastersOutputDir', 'archiveFinderOutputDir', 'eslifierOutputDir', 'mergeOutputDir', 'mergeStagingCopyDir', 'pgpatcherCfgDir', 'pgpatcherOutputBackupDir', 'saveCleanerSavesDir', 'saveCleanerBackupRoot', 'saveCleanerSavesDirFO4', 'saveCleanerBackupRootFO4', 'saveCleanerSavesDirStarfield', 'saveCleanerBackupRootStarfield'];
 // App Data (2026-09-14, "split Logs from App Data"): ucv2TrackingDir, cleanupExcludeListDir,
@@ -98,10 +66,11 @@ const SERVER_FIELDS = ['serverPort', 'serverHost', 'autoOpenBrowser', 'appLogEna
 const MERGE_POST_MERGE_ACTIONS = ['disable', 'remove', 'backup-remove'];
 
 function withoutKey(cfg) {
-    const { nexusApiKey, ...rest } = cfg;
+    const { nexusApiKey, nexusPremium, ...rest } = cfg;
     // toolVersion (2026-08-23) -- static, from package.json, always safe to include (no network call,
     // unlike the Vortex Bridge's own version below which needs a live round-trip -- see GET /bridge-info).
-    return { ...rest, hasNexusApiKey: !!nexusApiKey, toolVersion: TOOL_VERSION };
+    // downloadMissingArchives is what the tools will really do (lib/auto-download-setting.js), not just the saved field.
+    return { ...rest, downloadMissingArchives: isAutoDownloadOn(cfg), hasNexusApiKey: !!nexusApiKey, toolVersion: TOOL_VERSION };
 }
 
 // Real SSE-streamed progress for a plain "delete every item in this list" action (2026-08-25, closes
@@ -112,7 +81,9 @@ function withoutKey(cfg) {
 // at a time instead of one batch call, purely to get a per-item count out). Shared by /delete-backups
 // and /delete-logs below rather than duplicated -- both are the identical shape, just a different
 // item list/label.
-function deleteWithProgress(session, res, itemLabel, items, deleteOne) {
+// deleteOne answers false for an item that was not deleted (already gone). keepGoing: one item that can't be deleted
+// doesn't stop the rest; its error is reported at the end. deletedCount is what was really deleted.
+function deleteWithProgress(session, res, itemLabel, items, deleteOne, { keepGoing = false } = {}) {
     if (session.isActive()) {
         return res.status(409).json({ error: `A ${itemLabel} deletion is already in progress.` });
     }
@@ -123,21 +94,30 @@ function deleteWithProgress(session, res, itemLabel, items, deleteOne) {
     };
     (async () => {
         try {
+            let deletedCount = 0;
+            let firstError = null;
             for (let i = 0; i < items.length; i++) {
                 emitIfCurrent({ type: 'phase', current: i + 1, total: items.length, message: `Deleting ${itemLabel} ${i + 1} of ${items.length}…` });
-                deleteOne(items[i]);
+                try {
+                    if (deleteOne(items[i]) !== false) deletedCount += 1;
+                } catch (e) {
+                    if (!keepGoing) throw e;
+                    firstError = firstError || e;
+                }
             }
-            emitIfCurrent({ type: 'done', done: true, deletedCount: items.length });
+            if (firstError) throw firstError;
+            emitIfCurrent({ type: 'done', done: true, deletedCount });
         } catch (e) {
             emitIfCurrent({ type: 'error', done: true, error: true, message: e.message });
         }
     })();
 }
 
-function createSettingsRouter() {
+function createSettingsRouter({ bridgeUpdate = createBridgeUpdate(), appLogProblem = null } = {}) {
     const router = express.Router();
 
-    router.get('/', (req, res) => {
+    router.get('/', async (req, res) => {
+        await refreshPremium(); // cached 5 minutes; waits a few seconds at most, keeps the last answer when offline
         const cfg = withoutKey(appConfig.loadConfig());
         // Save Cleaner's own saves-folder auto-detect for Skyrim -- checked on every GET (never written to
         // config.json until the user actually clicks Save), same "auto-detected badge, still a real
@@ -158,10 +138,13 @@ function createSettingsRouter() {
             cfg.saveCleanerSavesDirStarfield = saveScan.resolveDefaultSavesDir('starfield');
             cfg.saveCleanerSavesDirStarfieldAutoDetected = !!cfg.saveCleanerSavesDirStarfield;
         }
+        // Read-only, never saved: the folder used when none is chosen, and why there is no log this session (if so).
+        cfg.defaultLogsDir = appConfig.DEFAULT_LOGS_DIR;
+        cfg.appLogProblem = appLogProblem;
         res.json(cfg);
     });
 
-    router.post('/', (req, res) => {
+    router.post('/', async (req, res) => {
         const body = req.body || {};
         const before = appConfig.loadConfig();
         const patch = {};
@@ -230,6 +213,13 @@ function createSettingsRouter() {
         if ('appLogEnabled' in body) {
             patch.appLogEnabled = !!body.appLogEnabled;
         }
+        // Used at the next start (lib/log-cleanup.js), so neither one asks for a restart.
+        if ('logAutoDelete' in body) {
+            patch.logAutoDelete = !!body.logAutoDelete;
+        }
+        if ('logKeepDays' in body && KEEP_DAYS_CHOICES.includes(Number(body.logKeepDays))) {
+            patch.logKeepDays = Number(body.logKeepDays);
+        }
         // Merge Plugins' "Merge Settings" -- validated against a known set rather than trusted
         // as-is (same defensive habit as maxBackupsToKeep's clamp above), since an unrecognized value
         // here would otherwise reach web/merge-routes.js's own switch and silently do nothing.
@@ -238,8 +228,11 @@ function createSettingsRouter() {
         }
         // Read fresh per-run (like maxBackupsToKeep/concurrentExtractions) -- deliberately NOT added
         // to PATH_FIELDS/SERVER_FIELDS, so toggling it never triggers restartRequired.
-        if ('downloadMissingArchives' in body) {
+        // Saved only when the player changed the box: the page sends it with every save, and an untouched box must never
+        // become the player's choice.
+        if ('downloadMissingArchives' in body && body.downloadMissingArchivesChosen === true) {
             patch.downloadMissingArchives = !!body.downloadMissingArchives;
+            patch.downloadMissingArchivesChosen = true;
         }
         if ('forceExtractOffSiteMismatches' in body) {
             patch.forceExtractOffSiteMismatches = !!body.forceExtractOffSiteMismatches;
@@ -280,8 +273,10 @@ function createSettingsRouter() {
         }
 
         const restartRequired = [...PATH_FIELDS, ...SERVER_FIELDS].some((k) => k in patch && patch[k] !== before[k]);
-        const after = appConfig.saveConfig(patch);
-        res.json({ ...withoutKey(after), restartRequired });
+        appConfig.saveConfig(patch);
+        // A new key is checked right away, so the box shows the real state without a restart.
+        if ('nexusApiKey' in patch) await refreshPremium({ force: true });
+        res.json({ ...withoutKey(appConfig.loadConfig()), restartRequired });
     });
 
     // Native folder-browser dialog for the path fields' "Browse..." buttons -- runs on the SAME
@@ -309,15 +304,7 @@ function createSettingsRouter() {
     // connected" is a separate state with its own established "Vortex Connection Required" handling,
     // and conflating the two would tell someone with no Vortex Bridge at all that theirs is out of date.
     router.get('/bridge-info', async (req, res) => {
-        const health = await bridgeClient.getBridgeHealth();
-        const connected = !!health && health.ok === true && health.gameId === syncLib.GAME_ID;
-        const version = connected ? (health.version || null) : null;
-        res.json({
-            connected,
-            version,
-            minVersion: bridgeClient.MIN_BRIDGE_VERSION,
-            outdated: connected && bridgeClient.isBridgeOutdated(version),
-        });
+        res.json(bridgeUpdate.describe(await bridgeClient.getBridgeHealth()));
     });
 
     // Read-only count for the "Delete all backups" confirmation dialog -- lets the client show a
@@ -326,7 +313,7 @@ function createSettingsRouter() {
     router.get('/backups-info', (req, res) => {
         const { backupRoot } = appConfig.loadConfig();
         if (!backupRoot) return res.json({ backupRoot: null, count: 0 });
-        res.json({ backupRoot, count: listBackupRunDirs(backupRoot).length });
+        res.json({ backupRoot, count: collectionRunner.listRebuildBackups(backupRoot).length });
     });
 
     const deleteBackupsSession = createSseSession();
@@ -338,23 +325,20 @@ function createSettingsRouter() {
     });
 
     // Deletes every real backup-run folder under the configured backupRoot -- permanent, no undo.
-    // Only touches folders matching BACKUP_RUN_DIR_PATTERN (see its own comment above); anything else
+    // Only Rebuild Collection's own backups (lib/collection-runner.js's isRebuildBackup); anything else
     // sitting in backupRoot is left alone.
     router.post('/delete-backups', (req, res) => {
         const { backupRoot } = appConfig.loadConfig();
         if (!backupRoot) return res.status(400).json({ error: 'No backup root folder is configured.' });
-        const dirs = listBackupRunDirs(backupRoot);
-        deleteWithProgress(deleteBackupsSession, res, 'backup', dirs, (name) => {
-            fs.rmSync(path.join(backupRoot, name), { recursive: true, force: true });
-        });
+        const dirs = collectionRunner.listRebuildBackups(backupRoot);
+        deleteWithProgress(deleteBackupsSession, res, 'backup', dirs, (name) => collectionRunner.deleteRebuildBackup(backupRoot, name));
     });
 
     // Read-only count+size for the "Delete Logs" confirmation, same reasoning as /backups-info
-    // above. Recursive across every tool's own logs subfolder (app/, merge-plugins/, any future
-    // one) -- see listLogFiles' own comment for why this no longer needs a filename pattern.
-    router.get('/logs-info', (req, res) => {
+    // above. Only the tools' own logs (lib/log-cleanup.js's findToolLogs), the same files Delete Logs removes.
+    router.get('/logs-info', async (req, res) => {
         const logsRoot = appConfig.getLogsRoot();
-        const files = listLogFiles(logsRoot);
+        const files = await findToolLogs(logsRoot);
         const totalBytes = files.reduce((sum, f) => { try { return sum + fs.statSync(f).size; } catch { return sum; } }, 0);
         res.json({ logsRoot, count: files.length, totalBytes });
     });
@@ -367,16 +351,20 @@ function createSettingsRouter() {
         deleteLogsSession.subscribe(res, { afterSeq });
     });
 
-    // Deletes every real file under the Logs folder, recursively across every tool's own subfolder --
-    // permanent, no undo, but genuinely harmless now that Logs holds nothing but troubleshooting
-    // notes (see listLogFiles' own comment). App Data is a completely separate folder tree and is
-    // never touched by this.
-    router.post('/delete-logs', (req, res) => {
-        const logsRoot = appConfig.getLogsRoot();
-        const files = listLogFiles(logsRoot);
+    // Deletes every one of the tools' own logs, whatever its age -- permanent, no undo. The Logs folder can be one the
+    // player chose, so anything else in it stays, as do saved reports (see lib/log-cleanup.js).
+    router.post('/delete-logs', async (req, res) => {
+        const files = await findToolLogs(appConfig.getLogsRoot());
         deleteWithProgress(deleteLogsSession, res, 'log file', files, (fullPath) => {
-            fs.rmSync(fullPath, { force: true });
-        });
+            try {
+                if (!fs.lstatSync(fullPath).isFile()) return false;
+                fs.unlinkSync(fullPath);
+                return true;
+            } catch (e) {
+                if (e.code === 'ENOENT') return false;
+                throw e;
+            }
+        }, { keepGoing: true });
     });
 
     // Opens the logs root folder itself in Explorer (navigates INTO it), unlike the Reveal buttons
@@ -384,8 +372,8 @@ function createSettingsRouter() {
     // single file to select here, just "show me where these live."
     router.post('/open-logs-folder', (req, res) => {
         const logsRoot = appConfig.getLogsRoot();
-        fs.mkdirSync(logsRoot, { recursive: true });
-        try { openFolderInExplorer(logsRoot); } catch (e) { return res.status(400).json({ error: e.message }); }
+        if (!appConfig.isLoggingOn() && !fs.existsSync(logsRoot)) return res.json({ ok: true, noFolder: true });
+        try { fs.mkdirSync(logsRoot, { recursive: true }); openFolderInExplorer(logsRoot); } catch (e) { return res.status(400).json({ error: e.message }); }
         res.json({ ok: true });
     });
 
@@ -408,7 +396,7 @@ function createSettingsRouter() {
     router.get('/app-data-items', (req, res) => {
         const { appDataDir, staging } = appConfig.loadConfig();
         if (!appDataDir) return res.json({ configured: false, groups: [] });
-        res.json({ configured: true, groups: appDataManager.buildGroups(appDataDir, { staging }) });
+        res.json({ configured: true, groups: appDataManager.forPage(appDataManager.buildGroups(appDataDir, { staging })) });
     });
 
     const deleteAppDataSession = createSseSession();
@@ -419,19 +407,15 @@ function createSettingsRouter() {
         deleteAppDataSession.subscribe(res, { afterSeq });
     });
 
-    // Deletes exactly the items the client selected -- never a delete-all. Every path is
-    // re-validated server-side against the CURRENT appDataDir before anything is touched (never
-    // trust a client-supplied path without validating containment, same rule this app already
-    // applies to log filenames and merge history paths) -- a stale/tampered id can't escape App Data.
+    // Deletes exactly the items the client selected -- never a delete-all. A request is honoured only for an entry
+    // the list itself offers right now, and each entry removes only the tools' own files (lib/app-data-manager.js).
     router.post('/delete-app-data-items', (req, res) => {
-        const { appDataDir } = appConfig.loadConfig();
+        const { appDataDir, staging } = appConfig.loadConfig();
         if (!appDataDir) return res.status(400).json({ error: 'No App Data folder is configured.' });
         const deletePaths = Array.isArray(req.body?.deletePaths) ? req.body.deletePaths : [];
-        const { valid, errors } = appDataManager.validateAndCollectPaths(appDataDir, deletePaths);
+        const { valid, errors } = appDataManager.listedItemsFor(appDataDir, deletePaths, { staging });
         if (errors.length > 0) console.error(`[settings-routes] /delete-app-data-items: ${errors.join(' ')}`);
-        deleteWithProgress(deleteAppDataSession, res, 'item', valid, (p) => {
-            fs.rmSync(p, { recursive: true, force: true });
-        });
+        deleteWithProgress(deleteAppDataSession, res, 'item', valid, (item) => appDataManager.deleteItem(appDataDir, item), { keepGoing: true });
     });
 
     // Same "navigate INTO it" treatment as /open-logs-folder above.

@@ -341,8 +341,8 @@ let bridgeInfoState = 'pending';
 let bridgeInfo = null;
 let settingsFirstRunActive = false;
 
-// Fills a banner's own .bridge-install-methods slot from #bridgeInstallMethodsTpl. Idempotent -- both
-// banners can be rendered any number of times, and a slot that's already filled is left alone.
+// Fills the "add the Vortex Bridge" banner's .bridge-install-methods slot from #bridgeInstallMethodsTpl.
+// Idempotent -- it can be rendered any number of times, and a slot that's already filled is left alone.
 function fillBridgeInstallMethods(banner) {
   const slot = banner.querySelector('.bridge-install-methods');
   if (!slot || slot.childElementCount > 0) return;
@@ -362,11 +362,13 @@ const BRIDGE_OUTDATED_BANNER_IDS = ['settingsBridgeOutdatedBanner', 'homeBridgeO
 function renderOutdatedBanner(banner, info) {
   if (banner.childElementCount === 0) {
     banner.appendChild($g('bridgeOutdatedBodyTpl').content.cloneNode(true));
-    fillBridgeInstallMethods(banner);
   }
   banner.querySelector('.bridge-outdated-current').textContent = info.version || '?';
-  banner.querySelector('.bridge-outdated-min').textContent = info.minVersion || '?';
+  banner.querySelector('.bridge-outdated-min').textContent = info.shippedVersion || '?';
 }
+// The start-up pop-up (bridge-update-popup.js) is filled from this same template, so it never has a
+// second copy of the warning or the steps.
+window.renderOutdatedBridgeBody = renderOutdatedBanner;
 
 // The real decision table for every Vortex Bridge banner. Safe to call repeatedly, from either entry point.
 //   not connected      -> "add the Vortex Bridge" (first-run only, Settings only -- it's genuinely a setup step)
@@ -406,18 +408,34 @@ window.markSettingsFirstRun = () => {
   renderBridgeBanners();
 };
 
-async function loadBridgeVersionInfo() {
-  const el = $g('settingsBridgeVersion');
-  try {
-    bridgeInfo = await settingsApi('GET', '/api/settings/bridge-info');
-    el.textContent = bridgeInfo.connected ? `v${bridgeInfo.version || '?'} connected` : 'not connected';
-  } catch {
-    bridgeInfo = null;
-    el.textContent = 'not connected';
-  }
+// One /bridge-info (or watch) answer: the version line and every banner. null = not connected.
+function applyBridgeInfo(info) {
+  bridgeInfo = info;
+  $g('settingsBridgeVersion').textContent = info && info.connected ? `v${info.version || '?'} connected` : 'not connected';
   bridgeInfoState = 'ready';
   renderBridgeBanners();
 }
+window.applyBridgeInfo = applyBridgeInfo;
+
+// Called by loadSettings at page load, so the Home banner never waits for a visit to Settings.
+async function loadBridgeVersionInfo() {
+  let info = null;
+  try {
+    info = await settingsApi('GET', '/api/settings/bridge-info');
+  } catch {
+    info = null;
+  }
+  applyBridgeInfo(info);
+}
+
+// "Download missing archives automatically": the box shows what the tools will really do, and only a change the player
+// makes is saved as their choice (see lib/auto-download-setting.js).
+let settingsDownloadChoiceMade = false;
+function ucv2ShowDownloadSetting(cfg) {
+  settingsDownloadChoiceMade = false;
+  $g('settingsDownloadMissingInput').checked = cfg.downloadMissingArchives === true;
+}
+$g('settingsDownloadMissingInput').addEventListener('change', () => { settingsDownloadChoiceMade = true; });
 
 // ---------- Load current settings ----------
 async function loadSettings() {
@@ -430,6 +448,11 @@ async function loadSettings() {
   $g('settingsSyncBackupRootInput').value = cfg.syncBackupRoot || '';
   $g('settingsStateInput').value = cfg.state || '';
   $g('settingsLogsDirInput').value = cfg.logsDir || '';
+  if (cfg.defaultLogsDir) $g('settingsLogsDirInput').placeholder = `Default: ${cfg.defaultLogsDir}`;
+  if (cfg.appLogProblem) {
+    $g('homeAppLogFolder').textContent = cfg.appLogProblem.folder;
+    $g('homeAppLogBanner').classList.remove('hidden');
+  }
   $g('settingsAppDataDirInput').value = cfg.appDataDir || '';
   $g('settingsSkyrimDataDirInput').value = cfg.skyrimDataDir || '';
   $g('settingsPluginsListDirInput').value = cfg.pluginsListDir || '';
@@ -469,11 +492,14 @@ async function loadSettings() {
   $g('settingsServerPortInput').value = cfg.serverPort || 4321;
   $g('settingsServerHostInput').value = cfg.serverHost || '127.0.0.1';
   $g('settingsAutoOpenInput').checked = cfg.autoOpenBrowser !== false;
-  $g('settingsDownloadMissingInput').checked = cfg.downloadMissingArchives === true;
+  ucv2ShowDownloadSetting(cfg);
   $g('settingsForceExtractMismatchInput').checked = cfg.forceExtractOffSiteMismatches === true;
   $g('settingsHideVortexVersionWarningInput').checked = cfg.hideVortexVersionWarning === true;
   $g('settingsPauseHealthCheckInput').checked = cfg.pauseVortexHealthCheck !== false;
   $g('settingsAppLogInput').checked = cfg.appLogEnabled === true;
+  $g('settingsLogAutoDeleteInput').checked = cfg.logAutoDelete === true;
+  $g('settingsLogKeepDaysInput').value = [7, 30, 90].includes(cfg.logKeepDays) ? String(cfg.logKeepDays) : '30';
+  settingsShowLogKeepDays();
   $g('settingsNexusKeyStatus').textContent = cfg.hasNexusApiKey
     ? 'A key is already stored -- leave blank to keep it, or type a new one to replace it.'
     : 'No key stored yet.';
@@ -492,6 +518,14 @@ async function loadSettings() {
   await loadAppDataInfo();
   settingsDirty = false;
 }
+
+// The days drop-down only means something while old logs are deleted automatically.
+function settingsShowLogKeepDays() {
+  const off = !$g('settingsLogAutoDeleteInput').checked;
+  $g('settingsLogKeepDaysInput').disabled = off;
+  $g('settingsLogKeepDaysRow').classList.toggle('muted', off);
+}
+$g('settingsLogAutoDeleteInput').addEventListener('change', settingsShowLogKeepDays);
 
 // mdBold/escHtml are globals defined in sync-app.js (loaded before this file, same page) -- reused
 // here rather than redefined, per this project's own "no duplicate helpers across files on the same
@@ -679,16 +713,20 @@ async function saveSettings() {
       serverPort: Number($g('settingsServerPortInput').value) || 4321,
       serverHost: $g('settingsServerHostInput').value,
       autoOpenBrowser: $g('settingsAutoOpenInput').checked,
-      downloadMissingArchives: $g('settingsDownloadMissingInput').checked,
+      ...(settingsDownloadChoiceMade ? { downloadMissingArchives: $g('settingsDownloadMissingInput').checked, downloadMissingArchivesChosen: true } : {}),
       forceExtractOffSiteMismatches: $g('settingsForceExtractMismatchInput').checked,
       hideVortexVersionWarning: $g('settingsHideVortexVersionWarningInput').checked,
       pauseVortexHealthCheck: $g('settingsPauseHealthCheckInput').checked,
       appLogEnabled: $g('settingsAppLogInput').checked,
+      logAutoDelete: $g('settingsLogAutoDeleteInput').checked,
+      logKeepDays: Number($g('settingsLogKeepDaysInput').value),
     };
     const keyInput = $g('settingsNexusKeyInput').value;
     if (keyInput.trim()) body.nexusApiKey = keyInput;
     const result = await settingsApi('POST', '/api/settings', body);
     $g('settingsNexusKeyInput').value = '';
+    ucv2ShowDownloadSetting(result);
+    if (window.ucv2SettingsSaved) window.ucv2SettingsSaved();
     $g('settingsNexusKeyStatus').textContent = result.hasNexusApiKey
       ? 'A key is already stored -- leave blank to keep it, or type a new one to replace it.'
       : 'No key stored yet.';
@@ -768,6 +806,9 @@ $g('settingsClearNexusKeyBtn').addEventListener('click', async () => {
   try {
     const result = await settingsApi('POST', '/api/settings', { clearNexusApiKey: true });
     $g('settingsNexusKeyInput').value = '';
+    // Keeps an unsaved change of the box; otherwise shows what clearing the key did to it.
+    if (!settingsDownloadChoiceMade) ucv2ShowDownloadSetting(result);
+    if (window.ucv2SettingsSaved) window.ucv2SettingsSaved();
     $g('settingsNexusKeyStatus').textContent = 'No key stored yet.';
     statusEl.textContent = result.hasNexusApiKey ? 'Failed to clear.' : 'Key cleared.';
   } catch (e) {
@@ -863,7 +904,8 @@ async function loadLogsInfo() {
 $g('settingsOpenLogsBtn').addEventListener('click', async () => {
   const statusEl = $g('settingsDeleteLogsStatus');
   try {
-    await settingsApi('POST', '/api/settings/open-logs-folder');
+    const { noFolder } = await settingsApi('POST', '/api/settings/open-logs-folder');
+    if (noFolder) statusEl.textContent = 'No logs found.';
   } catch (e) {
     if (!handleSettingsApiError(e)) statusEl.textContent = `Failed: ${e.message}`;
   }

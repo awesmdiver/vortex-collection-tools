@@ -240,8 +240,11 @@ function rcRenderReviewScreen() {
   $rc('rcReviewTitle').textContent = `Remove "${r.collectionName}"?`;
   $rc('rcReviewLead').textContent = `This collection has ${r.modCount} mod${r.modCount === 1 ? '' : 's'}. `
     + `${r.shared.length} of ${r.shared.length === 1 ? 'it is' : 'them are'} required by another installed collection too -- review below before anything is removed.`;
+  $rc('rcReviewLead').classList.remove('hidden');
+  $rc('rcDeleteArchivesRow').classList.remove('hidden');
 
   const hasShared = r.shared.length > 0;
+  $rc('rcUnverifiedWarning').classList.toggle('hidden', !(hasShared && r.otherCollectionsUnverified));
   $rc('rcSharedWarning').classList.toggle('hidden', !hasShared);
   if (hasShared) {
     $rc('rcSharedWarningTitle').textContent = `⚠️ ${r.shared.length} of these mods ${r.shared.length === 1 ? 'is' : 'are'} required by multiple collections`;
@@ -271,8 +274,13 @@ function rcRenderReviewScreen() {
 
 async function rcOpenReview(modId) {
   rcRemovalPhaseActive = false;
+  rcRetryId = null;
+  $rc('rcRetryBtn').classList.add('hidden');
   rcGoScreen('rcScreen2');
   rcHideCriticalError('rcCriticalError2');
+  // The heading and sentence sit outside the part hidden while loading: never leave the last result's there.
+  $rc('rcReviewTitle').textContent = '';
+  $rc('rcReviewLead').textContent = '';
   $rc('rcReviewBody').classList.add('hidden');
   $rc('rcLoading2').classList.remove('hidden');
   try {
@@ -316,30 +324,155 @@ function rcWireSelectionBar(prefix, group) {
 rcWireSelectionBar('rcShared', 'shared');
 rcWireSelectionBar('rcOnly', 'only');
 
+// Why a removed mod's download was left in place (lib/removed-mod-downloads.js).
+const RC_DOWNLOAD_KEPT = {
+  'in-use': 'Download kept: another mod or collection uses it.',
+  unproven: 'Download kept: could not confirm it belongs to this mod.',
+  unchecked: 'Download kept: could not check if anything else uses it.',
+};
+
+// The parts of the screen that ask the question. They go once there is a result.
+const RC_QUESTION_IDS = ['rcReviewLead', 'rcUnverifiedWarning', 'rcSharedWarning', 'rcDeleteArchivesRow', 'rcSharedSection', 'rcOnlySection'];
+
+const rcCount = (n, one, many) => (n === 1 ? one : many.replace('{n}', n));
+
+// The result box and the folded lists. A problem box names every problem first; what worked is folded away.
+// A download kept on purpose is a note beside its mod, never a problem.
+function rcResultHtml(result) {
+  const removed = result.modResults.filter((r) => r.ok === true);
+  const modFails = result.modResults.filter((r) => r.ok === false);
+  const files = result.deletedArchiveResults || [];
+  const filesDeleted = files.filter((r) => r.ok !== false);
+  const fileFails = files.filter((r) => r.ok === false);
+  const allOk = result.ok && modFails.length === 0 && fileFails.length === 0;
+  const removedLine = removed.length ? rcCount(removed.length, '1 mod was removed.', '{n} mods were removed.') : '';
+
+  let title;
+  const lines = [];
+  if (allOk) {
+    title = `🎉 "${result.collectionName}" removed`;
+  } else {
+    if (modFails.length) title = rcCount(modFails.length, '⚠️ 1 mod was not removed', '⚠️ {n} mods were not removed');
+    else if (!result.ok) title = '⚠️ Vortex could not remove this collection';
+    else title = rcCount(fileFails.length, '⚠️ 1 download file was not deleted', '⚠️ {n} download files were not deleted');
+    // The collection's own reason: it is not a mod, so it has no row in the table.
+    if (!result.ok) lines.push(result.error || 'Vortex could not remove this collection. Check the Vortex log.');
+
+    if (modFails.length && fileFails.length) {
+      lines.push(`${rcCount(modFails.length, '1 mod was not removed,', '{n} mods were not removed,')} `
+        + rcCount(fileFails.length, 'and 1 download file was not deleted.', 'and {n} download files were not deleted.'));
+    } else if (modFails.length) {
+      lines.push([removedLine, rcCount(modFails.length,
+        'This mod is still in Vortex. No download files were deleted for it.',
+        'These {n} mods are still in Vortex. No download files were deleted for them.')].filter(Boolean).join(' '));
+    } else if (fileFails.length) {
+      // "All" only when the collection went and none of its mods was left in place.
+      const lead = result.ok && result.modsKept === 0
+        ? rcCount(removed.length, 'The collection and its 1 mod were removed from Vortex.', 'The collection and all {n} mods were removed from Vortex.')
+        : removedLine;
+      lines.push([lead, rcCount(fileFails.length, 'This download file was not deleted.', 'These {n} download files were not deleted.')].filter(Boolean).join(' '));
+    } else if (removedLine) {
+      lines.push(removedLine);
+    }
+  }
+
+  let rows = [...modFails, ...fileFails].map((r) => [r.name, r.error || '']);
+  let body = lines.map((line) => `<p>${escHtmlRc(line)}</p>`).join('');
+  // Vortex did not confirm: never "not removed". Only what a read of Vortex showed gets a row.
+  if (result.unconfirmed) {
+    title = '⚠️ Vortex didn\'t confirm the removal';
+    body = '<p>Part or all of it may still be in Vortex.<br>Check in Vortex, or click <strong>Retry</strong> to check and try again.</p>'
+      + (result.unreadable ? `<p>${escHtmlRc('Vortex didn\'t answer, so the tool can\'t check what is left.')}</p>` : '');
+    rows = [
+      ...(result.collectionStillListed ? [[result.collectionName, 'Still listed in Vortex.']] : []),
+      ...modFails.map((r) => [r.name, 'Still listed in Vortex.']),
+      ...fileFails.map((r) => [r.name, r.error || '']),
+      ...(result.filesPending || []).map((name) => [name, 'May still be on your PC.']),
+    ];
+  }
+  const table = rows.length
+    ? '<table class="plan-table rc-result-table"><thead><tr><th>Mod</th><th>What happened</th></tr></thead><tbody>'
+      + rows.map(([name, what]) => `<tr><td>${escHtmlRc(name)}</td><td>${escHtmlRc(what)}</td></tr>`).join('')
+      + '</tbody></table>'
+    : '';
+
+  const folded = (label, rows, note) => (rows.length
+    ? '<details class="chip-list-details rc-result-list"><summary><span class="chip-list-details__caret">▸</span>'
+      + `<strong>${label}</strong><span class="chip-list-details__count">${rows.length}</span></summary>`
+      + '<div class="chip-list-details__body"><ul>'
+      + rows.map((r) => `<li><span class="rc-result-tick">✓</span> ${escHtmlRc(r.name)}${note(r)}</li>`).join('')
+      + '</ul></div></details>'
+    : '');
+  const keptNote = (r) => (r.downloadKept
+    ? ` &middot; <span class="muted">${escHtmlRc(RC_DOWNLOAD_KEPT[r.downloadKept] || RC_DOWNLOAD_KEPT.unchecked)}</span>`
+    : '');
+
+  return `<div class="callout ${allOk && !result.unconfirmed ? 'callout--success' : 'callout--warning'} rc-result-box">`
+    + `<div class="callout__title">${escHtmlRc(title)}</div>`
+    + body + table + '</div>'
+    + folded('Mods removed', removed, keptNote)
+    + folded('Download files deleted', filesDeleted, () => '');
+}
+
+function rcResultHeading(result) {
+  if (result.unconfirmed) return `"${result.collectionName}" may not be fully removed`;
+  const complete = result.ok && result.modResults.every((r) => r.ok !== false);
+  return complete ? `"${result.collectionName}" was removed` : `"${result.collectionName}" was not fully removed`;
+}
+
+// The removal the Retry button belongs to. Held only while its result is on screen: leaving the page drops it.
+let rcRetryId = null;
+let rcRetrying = false; // a Retry is running
+
+// While Retry runs only the heading and one line show.
+function rcSetRetrying(on) {
+  $rc('rcRetryStatus').classList.toggle('hidden', !on);
+  $rc('rcApplyResult').classList.toggle('hidden', on);
+  $rc('rcCancelBtn').classList.toggle('hidden', on);
+  $rc('rcRetryBtn').disabled = on;
+}
+
+async function rcRetryRemoval() {
+  if (!rcRetryId || rcRetrying) return; // a second press does nothing
+  rcRetrying = true;
+  rcHideCriticalError('rcCriticalError2');
+  rcSetRetrying(true);
+  try {
+    await rcApi('POST', '/api/remove-collection/retry', { retryId: rcRetryId });
+  } catch (e) {
+    rcRetrying = false;
+    rcSetRetrying(false);
+    // No longer held (this tool was restarted): nothing may act on the old list, so back to a fresh pick.
+    if (e.status === 410) { rcCollections = []; rcCancelReview(); return; }
+    rcHandleError(e, 'rcCriticalError2', rcRetryRemoval);
+    return;
+  }
+  rcStreamRemoval();
+}
+$rc('rcRetryBtn').addEventListener('click', rcRetryRemoval);
+
 function rcRenderApplyResult(result) {
+  rcRetryId = result.unconfirmed ? result.retryId : null;
+  rcRetrying = false;
+  rcSetRetrying(false);
+  $rc('rcRetryBtn').classList.toggle('hidden', !rcRetryId);
   $rc('rcRemoveBtn').classList.add('hidden');
   $rc('rcCancelBtn').textContent = 'Back to collections';
-  const allModsOk = result.modResults.every((r) => r.ok !== false);
-  const allArchivesOk = (result.deletedArchiveResults || []).every((r) => r.ok !== false);
-  const allOk = result.ok && allModsOk && allArchivesOk;
-
-  let html = `<div class="callout${allOk ? ' callout--success' : ' callout--warning'}">`
-    + `<div class="callout__title">${allOk ? `🎉 "${escHtmlRc(result.collectionName)}" removed` : '⚠️ Removed with some problems'}</div>`
-    + (result.error ? `<p>${escHtmlRc(result.error)}</p>` : '')
-    + `</div>`;
-  if (result.modResults.length > 0) {
-    html += `<p style="margin:14px 0 6px"><strong>Mods</strong></p><ul style="margin:0;padding-left:20px;font-size:13px">`
-      + result.modResults.map((r) => `<li>${r.ok === false ? '✗' : '✓'} ${escHtmlRc(r.name)}${r.error ? ` — ${escHtmlRc(r.error)}` : ''}</li>`).join('')
-      + `</ul>`;
-  }
-  if ((result.deletedArchiveResults || []).length > 0) {
-    html += `<p style="margin:14px 0 6px"><strong>Archives deleted</strong></p><ul style="margin:0;padding-left:20px;font-size:13px">`
-      + result.deletedArchiveResults.map((r) => `<li>${r.ok === false ? '✗' : '✓'} ${escHtmlRc(r.name)}${r.error ? ` — ${escHtmlRc(r.error)}` : ' — archive file deleted'}</li>`).join('')
-      + `</ul>`;
-  }
+  RC_QUESTION_IDS.forEach((id) => $rc(id).classList.add('hidden'));
+  rcHideCriticalError('rcCriticalError2');
+  $rc('rcReviewTitle').textContent = rcResultHeading(result);
   const box = $rc('rcApplyResult');
-  box.innerHTML = html;
+  box.innerHTML = rcResultHtml(result);
   box.classList.remove('hidden');
+  if (result.notice) rcShowCriticalError('rcCriticalError2', result.notice);
+  window.scrollTo(0, 0);
+}
+
+function rcStreamRemoval() {
+  if (rcApplyEventSource) rcApplyEventSource.close();
+  const es = new EventSource('/api/remove-collection/apply/events');
+  rcApplyEventSource = es;
+  es.onmessage = (msg) => rcHandleApplyEvent(JSON.parse(msg.data));
 }
 
 // Real SSE-streamed progress (2026-08-25) -- POST /apply now only validates + starts the removal,
@@ -384,6 +517,12 @@ function rcHandleApplyEvent(frame) {
     rcCollections = [];
   } else if (frame.type === 'error') {
     rcFinishApplyStream();
+    if (rcRetrying) { // the last result and its Retry come back
+      rcRetrying = false;
+      rcSetRetrying(false);
+      rcHandleError(new Error(frame.message || 'The removal failed.'), 'rcCriticalError2', rcRetryRemoval);
+      return;
+    }
     const btn = $rc('rcRemoveBtn');
     btn.disabled = false;
     btn.textContent = 'Remove collection →';
@@ -420,10 +559,7 @@ async function rcRemoveCollection() {
   $rc('rcApplyProgressText').textContent = 'Starting…';
   $rc('rcApplyProgress').classList.remove('hidden');
 
-  if (rcApplyEventSource) rcApplyEventSource.close();
-  const es = new EventSource('/api/remove-collection/apply/events');
-  rcApplyEventSource = es;
-  es.onmessage = (msg) => rcHandleApplyEvent(JSON.parse(msg.data));
+  rcStreamRemoval();
 }
 $rc('rcRemoveBtn').addEventListener('click', rcRemoveCollection);
 
@@ -439,7 +575,9 @@ function rcCancelReview() {
   // so it can't tell "still running" apart from "done, just showing results" the way
   // rcApplyEventSource can (rcFinishApplyStream nulls it the moment a real 'done'/'error' frame
   // arrives) -- checking it instead would block a genuinely-finished removal from ever resetting.
-  if (rcApplyEventSource) return;
+  if (rcApplyEventSource || rcRetrying) return;
+  rcRetryId = null;
+  $rc('rcRetryBtn').classList.add('hidden');
   rcCurrentReview = null;
   rcRemovalPhaseActive = false;
   rcGoScreen('rcScreen1');

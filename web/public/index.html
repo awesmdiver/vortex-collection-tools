@@ -46,6 +46,22 @@
   </div>
 </header>
 
+<!-- "Your Vortex Bridge is out of date", offered once per start of the tools (bridge-update-popup.js).
+     FIRST among the pop-ups on purpose: every other one comes later in the page, so it opens above this.
+     The warning and the steps are cloned from #bridgeOutdatedBodyTpl, the same as the banners. -->
+<div id="bridgeUpdateModal" class="modal-overlay hidden">
+  <div class="modal modal--warning modal--wide modal--scroll bridge-update-modal">
+    <h2>⚠️ Your Vortex Bridge is out of date</h2>
+    <div class="modal__scroll" id="bridgeUpdateBody"></div>
+    <p><code id="bridgeUpdateZipPath" class="bridge-update-path"></code></p>
+    <p id="bridgeUpdateError" class="bridge-update-error hidden"></p>
+    <div class="modal-actions">
+      <button id="bridgeUpdateLaterBtn" class="btn btn--ghost">Remind me later</button>
+      <button id="bridgeUpdateOpenBtn" class="btn btn--primary">Open the folder with vortex-bridge.zip</button>
+    </div>
+  </div>
+</div>
+
 <!-- Shown by shell.js's showServerUnreachableError() whenever ANY page's api() call fails at the
      network level (the server process is fully down -- nothing listening at all), distinct from a
      normal HTTP error response. Deliberately OUTSIDE every <section id="area-*">, unlike the
@@ -114,6 +130,20 @@
   </div>
 </div>
 
+<!-- Update Collection's "Vortex isn't open" question (shell.js showVortexClosedModal). A question, not a warning:
+     no icon. Same modal shape as vortexRunningModal; the primary button is the one solid button. -->
+<div id="vortexClosedModal" class="modal-overlay hidden">
+  <div class="modal">
+    <h2 id="vortexClosedTitle">Vortex isn't open</h2>
+    <p id="vortexClosedBody">Update Collection works best with Vortex open. Want me to start it?</p>
+    <div class="modal-actions">
+      <button id="vortexClosedClassicBtn" class="btn btn--ghost">Use Classic instead</button>
+      <button id="vortexClosedHelpBtn" class="btn btn--ghost hidden">How to install Vortex Bridge</button>
+      <button id="vortexClosedStartBtn" class="btn btn--primary">Start Vortex</button>
+    </div>
+  </div>
+</div>
+
 <!-- Shown once by shell.js at app startup (GET /api/sync/vortex-version-check), NOT tied to Apply
      Ignores' Preview flow -- this is a whole-app "is your installed Vortex one this tool has
      actually been tested against" question, not specific to any one step. Skipped entirely if
@@ -156,6 +186,7 @@
        Also unlike the golden-rule banner, this has NO "Don't show this again" dismiss -- it's a real
        condition that resolves by updating the Vortex Bridge, not a standing tip to acknowledge once, and it
        disappears on its own the moment the Vortex Bridge is current. -->
+  <div id="homeAppLogBanner" class="callout callout--warning hidden" style="margin-bottom:20px">&#9888;&#65039; Unable to write a log to <code id="homeAppLogFolder"></code>, though everything else still works. To fix this, choose another Logs folder in Settings, save, and restart.</div>
   <div id="homeBridgeOutdatedBanner" class="callout callout--warning hidden" style="margin-bottom:20px"></div>
 
   <!-- Whole-app standing caution (2026-08-18), not scoped to Update Collection v2 specifically --
@@ -1106,32 +1137,24 @@
        genuinely be wrong here, which is "tread carefully", not information. Not a hard blocker
        (nothing is refused), so warning rather than critical.
        Deliberately distinct from the "add the Vortex Bridge" banner above: someone who HAS the Vortex Bridge
-       installed should never be told to install it. The two share only the install steps, which are
-       identical for both cases -- Vortex's own "Install from File" replaces an existing extension in
-       place -- via #bridgeInstallMethodsTpl below, cloned into each banner's own
-       .bridge-install-methods slot rather than authored twice and left to drift. -->
+       installed should never be told to install it. Their steps differ too: an update has to remove
+       the old one first (one numbered list, in #bridgeOutdatedBodyTpl), while a first-time install has
+       nothing to remove (#bridgeInstallMethodsTpl). -->
   <!-- Body cloned in from #bridgeOutdatedBodyTpl below -- deliberately empty here. The identical
        warning also lives on Home (#homeBridgeOutdatedBanner), and authoring the wording twice is
        exactly how two copies of the same message drift apart after one of them gets a copy pass.
        One template, two mount points, one wording. -->
   <div id="settingsBridgeOutdatedBanner" class="callout callout--warning hidden"></div>
 
-  <!-- Single source for the Vortex Bridge install steps, shared by every banner that needs them. Cloned in
-       by settings-app.js's renderBridgeBanners(); a <template> is inert until then, so nothing here
+  <!-- First-time install steps, for the "add the Vortex Bridge" banner only. Cloned in by
+       settings-app.js's renderBridgeBanners(); a <template> is inert until then, so nothing here
        renders on its own. -->
   <template id="bridgeInstallMethodsTpl">
     <p><strong>Method 1: Through Vortex (Recommended)</strong></p>
-    <p><strong>To Install:</strong></p>
     <ol>
-      <li>Open Vortex and go to <strong>Settings</strong> &gt; <strong>Extensions</strong>.</li>
-      <li>Click <strong>Install from File</strong> and select <code>vortex-bridge.zip</code>.</li>
+      <li>In Vortex, click <strong>Home</strong>, then <strong>Extensions</strong>.</li>
+      <li>Drag <code>vortex-bridge.zip</code> onto the <strong>Drop File(s)</strong> box at the bottom of the page.</li>
       <li>Restart Vortex.</li>
-    </ol>
-    <p><strong>To Remove:</strong></p>
-    <ol>
-      <li>Open Vortex and go to <strong>Settings</strong> &gt; <strong>Extensions</strong>.</li>
-      <li>Locate <strong>Vortex Bridge</strong> and click <strong>Remove</strong> (or toggle it off to disable).</li>
-      <li>Restart Vortex to finish uninstalling.</li>
     </ol>
     <p><strong>Method 2: Manual</strong></p>
     <ol>
@@ -1149,10 +1172,27 @@
        sharing an id would be invalid, and only the first would ever get filled. -->
   <template id="bridgeOutdatedBodyTpl">
     <div class="callout__title">&#9888;&#65039; Your Vortex Bridge is out of date</div>
-    <p>Vortex is running Vortex Bridge <strong>v<span class="bridge-outdated-current"></span></strong>, but this version of Vortex Collection Tools requires <strong>v<span class="bridge-outdated-min"></span></strong> or newer. Until it's updated, tools that work through the Vortex Bridge can report incorrect results without raising any errors.</p>
-    <p><strong>How to update it.</strong> It's the same as installing it&mdash;Vortex replaces the old version in place. We've included the current <code>vortex-bridge.zip</code> in your Vortex Collection Tools folder.</p>
-    <div class="bridge-install-methods"></div>
-    <p>Once Vortex restarts, the updated version is detected automatically.</p>
+    <p>Vortex is running Vortex Bridge <code>v<span class="bridge-outdated-current"></span></code>, but this version of Vortex Collection Tools requires <code>v<span class="bridge-outdated-min"></span></code> or newer.</p>
+    <p>Until you update it, tools that work through Vortex Bridge can return incorrect results without showing an error.</p>
+    <p><strong>How to update.</strong> Remove the old Vortex Bridge before you install the new one. If you add the new one on top, Vortex shows both until it restarts, and removing the older one then removes the new one too.</p>
+    <p>The current <code>vortex-bridge.zip</code> is in your Vortex Collection Tools folder.</p>
+    <p><strong>Method 1: Through Vortex (Recommended)</strong></p>
+    <ol>
+      <li>In Vortex, click <strong>Home</strong>, then <strong>Extensions</strong>.</li>
+      <li>Find <strong>Vortex Bridge</strong> and click <strong>Remove</strong>.</li>
+      <li>Restart Vortex to finish removing the old one.</li>
+      <li>Click <strong>Home</strong>, then <strong>Extensions</strong> again.</li>
+      <li>Drag <code>vortex-bridge.zip</code> onto the <strong>Drop File(s)</strong> box at the bottom of the page.</li>
+      <li>Restart Vortex to finish installing the new one.</li>
+    </ol>
+    <p><strong>Method 2: Manual</strong></p>
+    <ol>
+      <li>If you added the old one through Vortex, remove it there first.</li>
+      <li>Close Vortex.</li>
+      <li>Extract <code>vortex-bridge.zip</code> into its own folder.</li>
+      <li>Copy the <code>vortex-bridge</code> folder into <code>%APPDATA%\Vortex\plugins\</code> and overwrite the existing files.</li>
+      <li>Start Vortex.</li>
+    </ol>
   </template>
 
   <div id="settingsRestartBanner" class="callout callout--warning hidden">
@@ -1827,22 +1867,38 @@
       </div>
 
       <h3 class="settings-section-title badge badge--info">🪵 Logs</h3>
-      <p class="muted">Troubleshooting notes the app writes as it works, like the app log and Merge Plugins crash reports. Handy if something goes wrong. Deleting them won't affect anything else.</p>
+      <p class="muted">Troubleshooting notes the tools save as they work.<br>Deleting them won't affect anything else.</p>
       <div class="field-group">
+        <label class="checkbox">
+          <input type="checkbox" id="settingsAppLogInput">
+          Save log files
+        </label>
+        <p class="muted log-indent">On by default. When off, no log files are saved.</p>
+      </div>
+
+      <div class="field-group field-group--gap-top">
+        <label class="checkbox">
+          <input type="checkbox" id="settingsLogAutoDeleteInput">
+          Delete old logs automatically
+        </label>
+        <p id="settingsLogKeepDaysRow" class="log-indent">
+          <label for="settingsLogKeepDaysInput">Keep logs for</label>
+          <select id="settingsLogKeepDaysInput" class="select">
+            <option value="7">7 days</option>
+            <option value="30">30 days</option>
+            <option value="90">90 days</option>
+          </select>
+        </p>
+        <p class="muted log-indent">Logs older than this are deleted when the tools start.</p>
+      </div>
+
+      <div class="field-group field-group--gap-top">
         <label class="field-label" for="settingsLogsDirInput">Logs folder</label>
         <div class="path-input-row">
           <input id="settingsLogsDirInput" class="input input--wide" type="text" placeholder="Default: this app's own logs folder" autocomplete="off">
           <button class="btn btn--ghost btn--small settings-browse-btn" data-target="settingsLogsDirInput">Browse&hellip;</button>
         </div>
         <p class="muted">Changing this needs <strong>Save Settings</strong> and a server restart.</p>
-      </div>
-
-      <div class="field-group">
-        <label class="checkbox">
-          <input type="checkbox" id="settingsAppLogInput">
-          Write a log file for this session
-        </label>
-        <p class="muted">Captures what the app is doing while it runs -- handy for troubleshooting, or to attach when reporting a bug. Changing this requires a server restart.</p>
       </div>
 
       <div class="view-actions">
@@ -2362,6 +2418,7 @@
       <h2>⚠️ Permanently delete this merge?</h2>
       <p id="mhDeleteConfirmModalIntro"></p>
       <ul id="mhDeleteConfirmModalList" style="margin:8px 0 0; padding-left:20px; line-height:1.7;"></ul>
+      <p class="muted">Anything you added to the output folder stays. For merges saved in an older version, extra files copied alongside the plugin also stay, as the tools don't have a list of them.</p>
       <div class="modal-actions">
         <button id="mhDeleteConfirmCancelBtn" class="btn btn--ghost">Cancel</button>
         <button id="mhDeleteConfirmOkBtn" class="btn btn--primary">Delete</button>
@@ -2590,7 +2647,7 @@
 
   <div class="callout callout--info">
     <div class="callout__title">ℹ️ Tip</div>
-    <p>The index only updates when you rescan. If you've added or removed archives in your downloads folder since the last scan, click <strong>Save &amp; Rescan</strong> again before searching.</p>
+    <p>The index only updates when you rescan. If you've added or removed archives in your downloads folder since the last scan, click <strong>Save &amp; Rescan</strong> again before searching. Collection info updates with <strong>Update collection info</strong> or <strong>Save &amp; Rescan</strong>.</p>
   </div>
 
   <div id="afNotConfigured" class="empty-row hidden"></div>
@@ -2603,10 +2660,12 @@
         <div class="mm-header-row__right">
           <span id="afScanLoading" class="mm-inline-loading hidden"><span class="spinner"></span> Scanning&hellip;</span>
           <button id="afStopScanBtn" class="btn btn--ghost btn--small hidden">Stop scan</button>
+          <button id="afCollectionInfoBtn" class="btn btn--ghost btn--small">Update collection info</button>
           <button id="afRescanBtn" class="btn btn--primary btn--small">Save &amp; Rescan</button>
         </div>
       </div>
       <p class="muted" id="afStatsMeta"></p>
+      <div class="callout callout--warning hidden" id="afCollectionNote"></div>
       <div id="afScanProgressWrap" class="hidden">
         <div class="progress-bar-wrap"><div id="afScanProgressBar" class="progress-bar"></div></div>
         <p class="muted"><span id="afScanProgressText"></span> <button id="afSkipArchiveBtn" class="btn btn--ghost btn--small hidden">Skip</button></p>
@@ -2671,7 +2730,7 @@
 
     <div class="plan-table-wrap">
       <table class="plan-table hidden" id="afResultsTable">
-        <thead><tr><th class="col-check"><input type="checkbox" id="afHeaderCheckbox" title="Select all on this page"></th><th>File</th><th class="col-ext">Ext</th><th>Found In (Archive)</th></tr></thead>
+        <thead><tr><th class="col-check"><input type="checkbox" id="afHeaderCheckbox" title="Select all on this page"></th><th>File</th><th class="col-ext">Ext</th><th>Found in archive</th><th>Found in collection</th></tr></thead>
         <tbody id="afResultsBody"></tbody>
       </table>
     </div>
@@ -3222,6 +3281,8 @@
       <div id="rmfSummaryCallout" class="callout callout--warning hidden"></div>
       <!-- Only shown when the scan left out optional mods this person never installed (2026-10-24). -->
       <p id="rmfOptionalSkippedNote" class="muted hidden">Optional mods you didn't install were skipped.</p>
+      <!-- Mods where the player's own newer copy stays (rmfRenderLeftAlone). -->
+      <div id="rmfLeftAlone" class="hidden"></div>
       <!-- "standard Done banner" (2026-09-14) -- real title+body, matching every other success banner
            on this screen (e.g. the "No Missing Files Detected" one just below), not a one-liner. -->
       <div id="rmfAllClearCallout" class="callout callout--success hidden">
@@ -4398,6 +4459,9 @@
          same real detection + visual treatment as Safe Collection Removal's own #rcSharedWarning. A
          shared mod defaults checked (kept) and sorts to the top of the list below -- this banner is
          the up-front heads-up in case the director unchecks one without noticing the shared tag. -->
+    <div id="ucv2RemovedUnverifiedWarning" class="callout callout--warning hidden">
+      <p>⚠️ Vortex could not be reached, so "Required by" may include collections that are no longer installed.</p>
+    </div>
     <div id="ucv2RemovedSharedWarning" class="callout callout--warning hidden">
       <div class="callout__title" id="ucv2RemovedSharedWarningTitle"></div>
       <p>Items required by other collections are checked (kept) by default and sorted to the top of the list so you can review them.</p>
@@ -4468,8 +4532,16 @@
 
     <p class="muted hidden" id="ucv2ReviewRenameNote"></p>
     <p class="lead" id="ucv2ReviewLead"></p>
+    <!-- Pre-flight warning lines (only drawn when something is wrong); filled by ucv2RunPreflight -->
+    <div id="ucv2PreflightNotes"></div>
+    <!-- Files this update needs that are missing and can't be downloaded (only drawn when true); filled by ucv2RunMissingDownloads -->
+    <div id="ucv2MissingDownloads"></div>
+    <!-- Shown when the collection's rules could not be read (ignored mods cannot be told apart); filled by ucv2RenderIgnoreCheck -->
+    <div id="ucv2ReviewIgnoreCheck" class="callout callout--warning hidden" style="margin-top:16px"></div>
     <!-- Continue Update groups (finish saving details / duplicate copies); filled by ucv2RenderContinueGroups -->
     <div id="ucv2ReviewContinueGroups"></div>
+    <!-- What the rule tidy will clean up in the collection's own rules, plus the "Check this collection's rules" action; filled by ucv2RenderReviewScreen -->
+    <div id="ucv2ReviewRuleTidy"></div>
 
     <!-- Shown ONLY when this revision's own mod list is unchanged (totalChanged === 0) -- see
          DESIGN.md's severity table: Info/blue/💡 is the tip/suggestion treatment, matching the
@@ -4535,6 +4607,10 @@
     <p class="lead" style="color:var(--warning)">⚠️ Warning: Update in progress. Please do not make any changes in Vortex until the process is complete.</p>
     <div class="phase-indicator"><span class="spinner"></span><span id="ucv2ApplyProgressPhaseText">Starting&hellip;</span></div>
     <div class="progress-bar-wrap"><div id="ucv2ApplyProgressFill" class="progress-bar"></div></div>
+    <!-- "Trying Vortex again" (approved 2026-11-28), drawn by ucv2ShowVortexRetry from the progress stream -->
+    <div id="ucv2ApplyBusyLine" class="ucv2-retry-line">
+      <div class="ucv2-retry-row"><span id="ucv2RetryMain"></span><span id="ucv2RetrySmall" class="ucv2-retry-small muted hidden"></span></div>
+    </div>
     <div class="plan-table-wrap plan-table-wrap--scrollable" id="ucv2ApplyProgressTableWrap">
       <table class="plan-table">
         <thead><tr><th>Status</th><th>Mod</th><th>Version</th></tr></thead>
@@ -4598,6 +4674,7 @@
       <div class="callout__title">🎉 Collection Updated Successfully!</div>
       <div class="callout__body">After you deploy, please verify in Vortex that all mods and plugins are enabled, make any final adjustments, and enjoy your update!</div>
     </div>
+    <p class="hidden" id="ucv2ResultExternalNote" style="color:var(--warning)"></p>
     <div id="ucv2ApplyResult">
       <div class="callout" id="ucv2ApplyResultSummary"></div>
       <div id="ucv2ApplyResultList"></div>
@@ -4609,6 +4686,10 @@
          new pattern. Shown/hidden by ucv2RenderApplyResult; always the LAST real action on this
          screen, after Back to Collections in DOM order doesn't matter since Deploy sits in its own
          callout above the row, but this is deliberately the final STEP in the apply flow. -->
+    <!-- "Before you deploy in Vortex" (2026-11-21): what to press on Vortex's External Changes screen. Filled and
+         shown by ucv2ShowBeforeDeployCard; stays while this screen is open, before and after Deploy.
+         Spec: design/mockup-update-collection-before-you-deploy.html (revision 2), docs/VORTEX-EXTERNAL-CHANGES.md. -->
+    <div id="ucv2BeforeDeploy" class="hidden" style="margin:18px 0"></div>
     <div id="ucv2DeployPending" class="callout callout--info hidden">
       <div class="callout__title" id="ucv2DeployPendingTitle">🚀 Update complete — one step left</div>
       <p id="ucv2DeployPendingBody">Your mods are extracted and registered with Vortex, but your game can't see them yet. Deploy your mods to finish.</p>
@@ -4723,13 +4804,16 @@
   <!-- SCREEN 2 -- review shared mods, then remove -->
   <!-- ============================================================ -->
   <div id="rcScreen2" class="hidden">
-    <h1 id="rcReviewTitle" style="font-size:19px;margin:0 0 6px"></h1>
+    <h1 id="rcReviewTitle" style="font-size:19px;margin:0 0 6px;overflow-wrap:anywhere"></h1>
     <p class="lead" id="rcReviewLead"></p>
 
     <div id="rcCriticalError2" class="callout callout--critical hidden"></div>
     <div id="rcLoading2" class="loading-row hidden"><span class="spinner"></span> Checking your other collections for shared mods&hellip;</div>
 
     <div id="rcReviewBody" class="hidden">
+      <div id="rcUnverifiedWarning" class="callout callout--warning hidden">
+        <p>⚠️ Vortex could not be reached, so "Required by" may include collections that are no longer installed.</p>
+      </div>
       <div id="rcSharedWarning" class="callout callout--warning hidden">
         <div class="callout__title" id="rcSharedWarningTitle"></div>
         <p>Removing one of these will break the other collection(s) that need it too &mdash; Vortex's own warning says this can happen, but doesn't say which mods or let you choose. Here, you can, mod by mod.</p>
@@ -4747,16 +4831,18 @@
            same decision unit as the Remove button, not the list below. Pure reorder, same elements,
            same ids, same behavior -- remove-collection-app.js references everything by id, nothing
            there assumed a specific document order. -->
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+      <label id="rcDeleteArchivesRow" style="display:flex;align-items:center;gap:8px;cursor:pointer">
         <input type="checkbox" id="rcDeleteArchivesCheckbox">
         <span style="font-size:13px;color:var(--accent)">Also permanently delete the downloaded archive file(s) for these mods</span>
       </label>
 
       <div id="rcApplyResult" class="hidden" style="margin-top:16px"></div>
+      <p id="rcRetryStatus" class="muted hidden">Checking what is left in Vortex&hellip;</p>
 
       <p class="lead" style="margin-top:12px;font-size:12.5px">Removed something you actually needed? <span data-tool-id="missing-files"><span data-brand-slot="name">Rebuild Missing Files</span></span> can restore it straight from its archive.</p>
 
       <div class="actions" id="rcReviewActions" style="display:flex;gap:12px;margin-top:20px;align-items:center">
+        <button class="btn btn--secondary hidden" id="rcRetryBtn">Retry</button>
         <button class="btn btn--ghost" id="rcCancelBtn">Cancel</button>
         <button class="btn btn--danger" id="rcRemoveBtn">Remove collection &rarr;</button>
       </div>
@@ -5484,7 +5570,8 @@
     <div id="pgpatcherBuildingFailure" class="hidden">
       <div class="callout callout--critical">
         <div class="callout__title">Build failed</div>
-        <p>See the error above for what went wrong. Nothing was lost -- your existing setup here is untouched.</p>
+        <p>See the error above for what went wrong. The load order on this screen is still as you left it.</p>
+        <p id="pgpatcherBuildingFailureNote" class="pgp-message"></p>
       </div>
       <div class="row-actions">
         <button class="btn btn--primary" id="pgpatcherBuildingFailureBackBtn">Back to Editor</button>
@@ -5997,6 +6084,7 @@
 </div>
 
 <script src="status-labels.js"></script>
+<script src="ignore-warning.js"></script>
 <script src="shell.js"></script>
 <script src="theme.js"></script>
 <!-- Shared Deploy poll engine (2026-09-14) -- loaded before every tool's own *-app.js that calls
@@ -6010,6 +6098,7 @@
 <script src="app.js"></script>
 <script src="sync-app.js"></script>
 <script src="settings-app.js"></script>
+<script src="bridge-update-popup.js"></script>
 <script src="more-from-me.js"></script>
 <script src="stats-app.js"></script>
 <script src="work-through-app.js"></script>
@@ -6042,9 +6131,11 @@
 <script src="merge-history-app.js"></script>
 <script src="merge-update-report-app.js"></script>
 <script src="update-collection-v2-problem-grouping.js"></script>
+<script src="update-collection-v2-missing-file-words.js"></script>
 <script src="update-collection-v2-error-copy.js"></script>
 <script src="update-collection-v2-apply-pills.js"></script>
 <script src="update-collection-v2-apply-rows.js"></script>
+<script src="update-collection-v2-before-deploy.js"></script>
 <script src="update-collection-v2-app.js"></script>
 <script src="remove-collection-app.js"></script>
 <script src="removed-from-main-app.js"></script>

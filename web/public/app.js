@@ -115,8 +115,14 @@ function showErrorModal(message, title) {
   // ever shows a real failure), so every caller's title gets the icon whether or not it remembered to
   // include one itself -- never double-prefixes a title a caller already led with 🛑.
   const t = title || 'Error';
-  $('errorModalTitle').textContent = t.startsWith('🛑') ? t : `🛑 ${t}`;
-  $('errorModalText').textContent = message;
+  // An ignore refusal is a warning: the one triangle is in its box, so the title carries no icon.
+  const warning = vctIsIgnoreWarning(message);
+  const modal = $('errorModalTitle').parentElement;
+  modal.classList.toggle('modal--warning', warning);
+  modal.classList.toggle('modal--critical', !warning);
+  $('errorModalTitle').textContent = warning ? t.replace(/^🛑\s*/, '') : (t.startsWith('🛑') ? t : `🛑 ${t}`);
+  if (warning) $('errorModalText').innerHTML = vctIgnoreWarningHtml(message);
+  else $('errorModalText').textContent = message;
   $('errorModal').classList.remove('hidden');
 }
 document.querySelector('[data-action="close-error-modal"]').addEventListener('click', () => {
@@ -843,7 +849,7 @@ function renderPlan(plan) {
   // Ignored/optional-not-installed mods carry no action at all -- put them last so the mods that
   // actually matter (will rebuild, need research, etc.) are visible without scrolling past a wall
   // of non-actionable rows.
-  const NON_ACTIONABLE = new Set(['SKIP_IGNORED', 'SKIP_OPTIONAL_NOT_INSTALLED', 'SKIP_EXCEPTED']);
+  const NON_ACTIONABLE = new Set(['SKIP_IGNORED', 'SKIP_OPTIONAL_NOT_INSTALLED', 'SKIP_EXCEPTED', 'SKIP_OWN_COPY']);
   // Alphabetical within each group -- a large collection's classification order left the user
   // ctrl-F'ing to find one specific mod by name. Sorted per-group (not the whole table flattened)
   // so the existing "actionable first, ignored last" curation above is preserved.

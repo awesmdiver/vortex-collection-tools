@@ -200,6 +200,16 @@ function pgpSetDirty() {
   $g('pgpatcherDirtyStatus').textContent = 'unsaved changes';
 }
 
+// Error text from the server: line breaks kept (.pgp-message), `paths and file names` as code,
+// **button names** in bold. Built from text nodes only, never HTML.
+function pgpMessageNodes(text) {
+  return String(text).split(/(`[^`]+`|\*\*[^*]+\*\*)/).filter(Boolean).map((part) => {
+    if (part.length > 2 && part.startsWith('`') && part.endsWith('`')) return el('code', {}, part.slice(1, -1));
+    if (part.length > 4 && part.startsWith('**') && part.endsWith('**')) return el('strong', {}, part.slice(2, -2));
+    return document.createTextNode(part);
+  });
+}
+
 function pgpShowError(e) {
   const box = $g('pgpatcherError');
   box.textContent = '';
@@ -214,7 +224,9 @@ function pgpShowError(e) {
   } else {
     box.innerHTML = '';
     box.appendChild(el('div', { class: 'callout__title' }, '🛑 Couldn\'t complete that'));
-    box.appendChild(el('p', {}, e && e.message ? e.message : String(e)));
+    const text = el('p', { class: 'pgp-message' });
+    text.append(...pgpMessageNodes(e && e.message ? e.message : String(e)));
+    box.appendChild(text);
   }
   box.classList.remove('hidden');
 }
@@ -788,6 +800,8 @@ function pgpHandleBuildEvent(frame) {
       // (director never asked for this path to change, only the real-failure one below).
       $g('pgpatcherBuilding').classList.add('hidden');
       $g('pgpatcherEditor').classList.remove('hidden');
+      // ...unless the cancelled run had already changed the output folder: that has to be said.
+      if (frame.outputIncomplete) pgpShowError(new Error(`⚠️ You cancelled the build.\n${frame.outputNote}`));
     } else {
       // queue: pgpatcher-build-error-placement -- a genuine failure used to silently bounce back to
       // the editor screen, so the shared #pgpatcherError banner rendered ABOVE the sort page instead
@@ -798,6 +812,8 @@ function pgpHandleBuildEvent(frame) {
       // pgpatcherBuildingFailureBackBtn's own handler below.
       $g('pgpatcherBuildingProgress').classList.add('hidden');
       $g('pgpatcherBuildingFailure').classList.remove('hidden');
+      // The server looks at the folder after a run that didn't finish. Without a note the engine never ran.
+      $g('pgpatcherBuildingFailureNote').replaceChildren(...pgpMessageNodes(frame.outputNote || 'Your output folder was not changed.'));
       pgpShowError(new Error(frame.message || 'The build failed.'));
     }
     pgpHandleReenableOffers(frame, 'PGPatcher’s previous output is still disabled from this run. Would you like to enable it and deploy the changes now?');

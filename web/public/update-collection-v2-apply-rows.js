@@ -18,12 +18,58 @@
 // its key (falling back to a unique name match), and settle() gives every row still standing its real
 // final state from the run's own results -- installed / updated / removed / failed, or, if the run
 // never touched it, an honest "Not included" -- so no row can end on "Download pending".
+//
+// No row is ever removed (2026-11-28). Finished rows used to fade out (2026-08-30), so an update with no
+// failures reached its long last steps with an empty table. A finished row now keeps its place and says how
+// it ended.
 
 const UCV2_ROW_KIND_TO_RESULTS = { update: 'updatedResults', add: 'addedResults', remove: 'removedResults' };
 
 // What settle() shows for a row the run never got to, per the row's own kind.
+// How a row that did not fail ends: [pill key, label]. Words the app already uses elsewhere.
+const UCV2_DONE_PILLS = {
+  enabled: ['enabled', 'Enabled'],
+  disabled: ['disabled', 'Disabled'], // updated or installed, and left switched off
+  removed: ['removed', 'Removed'],
+  ignored: ['ignored', 'Ignored'],
+  installed: ['installed', 'Installed'], // "keep installed": left exactly as it was
+};
+function ucv2DonePill(row, result) {
+  const action = result && result.action;
+  if (action === 'ignored-skipped') return UCV2_DONE_PILLS.ignored;
+  if (action === 'kept-installed-version') return UCV2_DONE_PILLS.installed;
+  if ((row.kind || 'add') === 'remove') return UCV2_DONE_PILLS.removed;
+  return row.disabled ? UCV2_DONE_PILLS.disabled : UCV2_DONE_PILLS.enabled;
+}
+
 const UCV2_NOT_INCLUDED_LABEL = 'Not included';
 const UCV2_NOT_INCLUDED_TITLE = "This update didn't include this mod.";
+
+function ucv2SizeLabel(bytes) {
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return `${mb >= 100 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
+// "Downloading… 12.3 MB of 245 MB" (no "of" when the server sends no size).
+function ucv2DownloadLabel(received, total) {
+  return total ? `Downloading… ${ucv2SizeLabel(received)} of ${ucv2SizeLabel(total)}` : `Downloading… ${ucv2SizeLabel(received)}`;
+}
+
+// What a running Retry says on its row. status: the server's { stage, received, total, message } or null.
+const UCV2_RETRY_STAGE_TEXT = {
+  starting: 'Starting…',
+  queued: 'Waiting for another Retry to finish…',
+  checking: 'Checking Vortex…',
+  reviewing: 'Reviewing the collection again first. This can take a while…',
+  downloading: 'Downloading…',
+  extracting: 'Extracting files…',
+  saving: 'Saving in Vortex…',
+};
+function ucv2RetryStatusText(status) {
+  if (!status) return null;
+  if (status.stage === 'downloading' && typeof status.received === 'number') return ucv2DownloadLabel(status.received, status.total);
+  return UCV2_RETRY_STAGE_TEXT[status.stage] || null;
+}
 
 function ucv2CreateApplyRowTracker(rows) {
   const byKey = new Map();
@@ -40,26 +86,34 @@ function ucv2CreateApplyRowTracker(rows) {
 
   // Every row a frame is about: all rows that share its key and haven't reached a final state yet.
   // No row has that key at all -> a name match, but only when exactly one row carries that name (never guess).
-  function rowsForFrame(modId, name, kind) {
+  // andFailed: a success also reaches a failed row (the run retries failed removals near its end).
+  function rowsForFrame(modId, name, kind, andFailed) {
     let hits = byKey.get(String(modId)) || [];
     if (kind) hits = hits.filter((i) => (rows[i].kind || 'add') === kind);
     if (hits.length === 0 && name) {
       const named = (byName.get(name) || []).filter((i) => !kind || (rows[i].kind || 'add') === kind);
       if (named.length === 1) hits = named;
     }
-    return hits.filter((i) => state[i] === 'open');
+    return hits.filter((i) => state[i] === 'open' || (andFailed && state[i] === 'failed'));
   }
+  const donePillOp = (index, result) => {
+    const [key, label] = ucv2DonePill(rows[index], result);
+    // quiet: a finished row never moves the list.
+    return { op: 'pill', index, key, label, quiet: true };
+  };
 
   const PHASE_PILL = {
     downloading: ['downloading', 'Downloading…'],
     installing: ['extracting', 'Extracting…'],
     'pending-install': ['pending-install', 'Pending install'],
     'batch-installing': ['installing', 'Installing…'],
+    downloaded: ['pending', 'Downloaded'],
+    'download-waiting': ['pending', 'Waiting…'],
   };
 
   // A live SSE frame -> the list of things to do to rows. Ops: {op:'pill', index, key, label, title?},
-  // {op:'top', index}, {op:'remove', index} (row finished fine -- fade it out), {op:'failed', index,
-  // error, status} (the app picks the label, it owns the status-text table).
+  // {op:'top', index}, {op:'failed', index, error, status} (the app picks the label, it owns the status-text
+  // table).
   function apply(frame) {
     const ops = [];
     if (frame.type === 'mod-start') {
@@ -69,18 +123,22 @@ function ucv2CreateApplyRowTracker(rows) {
         }
       }
     } else if (frame.type === 'mod-phase') {
-      const [key, label] = PHASE_PILL[frame.phase] || ['pending', 'Working…'];
+      let [key, label] = PHASE_PILL[frame.phase] || ['pending', 'Working…'];
+      // A byte count only changes the row's words: it never moves the row or scrolls the list again.
+      const counting = frame.phase === 'downloading' && typeof frame.received === 'number';
+      if (counting) label = ucv2DownloadLabel(frame.received, frame.total);
       for (const index of rowsForFrame(frame.modId, frame.name)) {
-        ops.push({ op: 'top', index }, { op: 'pill', index, key, label });
+        if (counting) ops.push({ op: 'pill', index, key, label, quiet: true });
+        else ops.push({ op: 'top', index }, { op: 'pill', index, key, label });
       }
     } else if (frame.type === 'mod-complete') {
-      for (const index of rowsForFrame(frame.modId, frame.name, frame.kind === 'remove' ? 'remove' : null)) {
+      for (const index of rowsForFrame(frame.modId, frame.name, frame.kind === 'remove' ? 'remove' : null, frame.ok !== false)) {
         if (frame.ok === false) {
           state[index] = 'failed';
           ops.push({ op: 'failed', index, error: frame.error || null, status: frame.status || null });
         } else {
           state[index] = 'done';
-          ops.push({ op: 'remove', index });
+          ops.push(donePillOp(index, frame));
         }
       }
     }
@@ -111,7 +169,7 @@ function ucv2CreateApplyRowTracker(rows) {
         ops.push({ op: 'failed', index, error: match.error || null, status: match.status || null });
       } else {
         state[index] = 'done';
-        ops.push({ op: 'remove', index });
+        ops.push(donePillOp(index, match));
       }
     });
     return ops;
@@ -149,6 +207,7 @@ function ucv2UpdateRowParts(u, fromLabel, toLabel) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     ucv2UpdateRowParts, UCV2_PICKS_ONLY_NOTE, UCV2_PICKS_ONLY_TIP,
+    ucv2DownloadLabel, ucv2RetryStatusText, UCV2_RETRY_STAGE_TEXT,
     ucv2CreateApplyRowTracker, UCV2_NOT_INCLUDED_LABEL, UCV2_NOT_INCLUDED_TITLE,
     UCV2_APPLY_POLL_BASE_MS, UCV2_APPLY_POLL_MAX_MS, UCV2_APPLY_POLL_SLOW_MS, ucv2NextApplyPollDelay,
   };

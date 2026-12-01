@@ -48,18 +48,20 @@
 //     together. /apply-staging-copy is the optional, separately-confirmed follow-up for the one real
 //     Vortex-relevant side effect this can leave behind -- a stale old-named copy in
 //     mergeStagingCopyDir, if that setting is in use.
-//   - /delete permanently removes the whole mergeSubfolder from disk (the `merge - <name>` folder,
-//     the merged plugin + its .seq, and a backup-remove merge's own Backup/ copies) -- see that
-//     route's own comment. This does NOT undo the merge; whatever it already changed in Vortex stays.
+//   - /delete permanently removes what the merge made in its mergeSubfolder (the `merge - <name>` record,
+//     the merged plugin + its .seq, its copied assets and a backup-remove merge's own Backup/ copies), and the
+//     folders only if then empty (lib/merge-record-files.js) -- see that route's own comment. This does NOT undo the merge; whatever it already changed in Vortex stays.
 
 const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const appConfig = require('../lib/app-config');
+const { isAutoDownloadOn } = require('../lib/auto-download-setting');
 const syncLib = require('../lib/vortex-sync/lib');
 const bridgeClient = require('../lib/vortex-bridge-client');
 const missingMastersScan = require('../lib/missing-masters-scan');
 const { rebuildSingleMod } = require('../lib/rebuild-single-mod');
+const mergeFiles = require('../lib/merge-record-files');
 // Reused directly, not reimplemented -- runPostMergeCleanup is exported alongside createMergeRouter
 // specifically for this kind of reuse (see that file's own "runPostMergeCleanup/
 // enrichMergeJsonForRestore exported alongside the router" comment). Requiring the module here does
@@ -132,28 +134,14 @@ function createMergeHistoryRouter(config) {
         return null;
     }
 
-    // Re-derives a merge's own paths from a client-submitted `id` -- never trusts it as a raw
-    // filesystem path. `id` is always exactly what /rows itself handed back (top.name/inner.name),
-    // so this just re-walks the same two path.join calls findAllMergeJsons already did, then
-    // confirms the result still resolves INSIDE mergeOutputDir before touching disk (same isInside
-    // shape used elsewhere in this app -- missing-masters-routes.js, rebuild-missing-routes.js,
-    // web/merge-routes.js's own third copy for the ESLifier filter).
+    // Finds the merge a client-submitted `id` names, only among those /rows itself lists right now. The id is never
+    // used as a path: until 2026-12-01 any path inside mergeOutputDir with a merge.json in it was accepted, and a
+    // one-level one made the output folder ITSELF the folder /delete removed.
     function resolveMergeById(mergeOutputDir, id) {
         if (!id || typeof id !== 'string') return null;
-        const resolvedBase = path.resolve(mergeOutputDir);
-        const mergeFolder = path.resolve(mergeOutputDir, id);
-        if (mergeFolder !== resolvedBase && !mergeFolder.startsWith(resolvedBase + path.sep)) return null;
-        const mergeJsonPath = path.join(mergeFolder, 'merge.json');
-        if (!fs.existsSync(mergeJsonPath)) return null;
-        let json;
-        try {
-            json = JSON.parse(fs.readFileSync(mergeJsonPath, 'utf8'));
-        } catch {
-            return null;
-        }
-        if (!json.mergedPluginName || !json.action) return null;
-        const mergeSubfolder = path.dirname(mergeFolder);
-        return { mergeFolder, mergeSubfolder, pluginPath: path.join(mergeSubfolder, json.filename), json };
+        const listed = findAllMergeJsons(mergeOutputDir).find((m) => m.id === id);
+        if (!listed) return null;
+        return { mergeFolder: path.dirname(listed.mergeJsonPath), mergeSubfolder: listed.mergeSubfolder, pluginPath: listed.pluginPath, json: listed.json };
     }
 
     // Windows-invalid filename characters plus the two path separators -- `newName` becomes the
@@ -325,7 +313,7 @@ function createMergeHistoryRouter(config) {
                 if (needsArchive.size) {
                     const bridgeAvailable = await bridgeClient.checkBridgeAvailable(syncLib.GAME_ID);
                     const liveData = bridgeAvailable ? await bridgeClient.getAllMods() : null;
-                    const { downloadMissingArchives } = appConfig.loadConfig();
+                    const downloadMissingArchives = isAutoDownloadOn();
                     for (const [stagingFolderName, fileNames] of needsArchive) {
                         try {
                             const result = await rebuildSingleMod({
@@ -456,7 +444,9 @@ function createMergeHistoryRouter(config) {
         try {
             const newPath = path.join(mergeStagingCopyDir, found.json.filename);
             fs.copyFileSync(found.pluginPath, newPath);
-            if (fs.existsSync(staleStagingPath) && path.resolve(staleStagingPath) !== path.resolve(newPath)) {
+            // The old-named file goes only when it is provably the copy this tool made: the same bytes as the
+            // merged plugin. Anything else the request names stays.
+            if (path.resolve(staleStagingPath) !== path.resolve(newPath) && mergeFiles.isCopyOfMergedPlugin(staleStagingPath, found.pluginPath)) {
                 fs.rmSync(staleStagingPath, { force: true });
             }
             res.json({ ok: true, copiedTo: newPath });
@@ -466,18 +456,13 @@ function createMergeHistoryRouter(config) {
     });
 
     // Deletes a saved merge RECORD, and everything it produced -- "if we delete, we delete
-    // everything" (director's own explicit call, 2026-08-25): the whole mergeSubfolder (the
-    // `merge - <name>` folder holding merge.json/map.json/fidCache.json/the build log, PLUS the
-    // merged plugin file and its .seq that sit one level up alongside it, plus a 'backup-remove'
-    // merge's own Backup/ subfolder -- see web/merge-routes.js's runPostMergeCleanup, which writes
-    // that backup dir as path.join(mergeSubfolder, 'Backup')), PLUS the deployed copy sitting in
-    // mergeStagingCopyDir (if that setting is configured and this merge's own filename is actually
-    // there) -- same optional staging-folder mechanism /rename's own staleStagingPath detection
-    // already knows about, just applied unconditionally here rather than asking first: unlike
-    // rename (where the OLD name simply stops being current), delete means nothing about this merge
-    // should be left behind anywhere. Best-effort on that one piece -- a missing/unconfigured
-    // mergeStagingCopyDir, or no file there under this name, is the ordinary case and never an
-    // error; a real removal failure there is reported back but does NOT stop the main deletion.
+    // everything" (director's own explicit call, 2026-08-25) -- and nothing it didn't (2026-12-01): the files
+    // lib/merge-record-files.js can show are the merge's (the `merge - <name>` record, the merged plugin and its
+    // .seq, a 'backup-remove' merge's own Backup/ copies, and every file the merge listed as created), then
+    // each folder only if it is then empty. PLUS the copy in mergeStagingCopyDir, when it still holds exactly
+    // what the merged plugin holds. Best-effort on that one piece -- a missing/unconfigured mergeStagingCopyDir,
+    // or no file there under this name, is the ordinary case and never an error; a real removal failure there
+    // is reported back but does NOT stop the main deletion.
     //
     // This is real, destructive disk deletion, completely separate from Revert/Restore -- it never
     // touches Plugins.txt or Vortex's own state, and does NOT undo whatever this merge already
@@ -487,23 +472,27 @@ function createMergeHistoryRouter(config) {
         if (!mergeOutputDir) return;
         const found = resolveMergeById(mergeOutputDir, req.body?.id);
         if (!found) return res.status(404).json({ error: 'not-found', message: 'That merge could not be found -- it may have been moved or deleted.' });
-        const { mergeSubfolder, json } = found;
-        try {
-            fs.rmSync(mergeSubfolder, { recursive: true, force: true });
-        } catch (e) {
-            return res.status(500).json({ error: e.message });
-        }
+        const { mergeSubfolder, mergeFolder, pluginPath, json } = found;
+        // The staged copy first: telling it apart needs the merged plugin, which goes with the record.
         let stagingRemoveError = null;
         const { mergeStagingCopyDir } = appConfig.loadConfig();
         if (mergeStagingCopyDir) {
-            const stagedPath = path.join(mergeStagingCopyDir, json.filename);
+            const stagedPath = path.join(mergeStagingCopyDir, path.basename(String(json.filename)));
             try {
-                if (fs.existsSync(stagedPath)) fs.rmSync(stagedPath, { force: true });
+                if (path.resolve(stagedPath) !== path.resolve(pluginPath) && mergeFiles.isCopyOfMergedPlugin(stagedPath, pluginPath)) {
+                    fs.rmSync(stagedPath, { force: true });
+                }
             } catch (e) {
                 stagingRemoveError = e.message;
             }
         }
-        res.json({ removed: true, stagingRemoveError });
+        let folderRemoved;
+        try {
+            ({ folderRemoved } = mergeFiles.deleteMergeFiles({ mergeSubfolder, recordFolder: mergeFolder, json }));
+        } catch (e) {
+            return res.status(500).json({ error: e.message });
+        }
+        res.json({ removed: true, folderRemoved, stagingRemoveError });
     });
 
     return router;

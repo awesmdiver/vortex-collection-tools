@@ -982,6 +982,35 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
    unindented body read as visually disconnected from its own title. See DESIGN.md's "Body content
    under a titled callout also indents to match". */
 .callout__body { padding-left: 1.65em; }
+/* A callout with no title that is several paragraphs long: the icon sits in the indent, so every line of every
+   paragraph starts at the same place after it. */
+/* The apply screen's "trying Vortex again" line, between the progress bar and the table. It is always there, empty
+   or not, so the table never moves. The live text and two hidden copies of the longest texts share one grid cell:
+   the space is as tall as the longest text needs at this width and zoom, whatever is showing. */
+#ucv2ScreenApplyProgress .progress-bar-wrap { margin-bottom: 0; }
+.ucv2-retry-line { display: grid; margin: 10px 0; line-height: 20px; }
+.ucv2-retry-row {
+  grid-area: 1 / 1;
+  align-self: start;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: baseline;
+  column-gap: 20px;
+  min-width: 0;
+  min-height: 20px;
+  font-variant-numeric: tabular-nums; /* a changing count keeps its width */
+}
+.ucv2-retry-small { font-size: 13px; }
+.ucv2-retry-sizer { visibility: hidden; }
+.callout__body--icon { position: relative; }
+/* The same warning as a whole box inside a pop-up or a list row (ignore-warning.js). */
+.callout.ignore-warning { margin: 8px 0 0; padding: 10px 14px; text-align: left; white-space: normal; }
+.callout__icon { position: absolute; left: 0; top: 0; font-size: 13.5px; }
+.callout__body--icon p + p, .callout__hang-list p + p { margin-top: 10px; }
+/* A problem row that is itself paragraphs, in a callout whose title has the icon: no bullet, lined up with the title's
+   words. */
+.callout ul.callout__hang-list { list-style: none; margin: 8px 0 0; padding-left: 1.65em; }
 .callout ul, .callout ol { margin: 8px 0 0; padding-left: 20px; }
 .callout p { margin: 4px 0; font-size: 13.5px; white-space: pre-line; }
 .callout ol li { font-size: 13.5px; margin: 4px 0; }
@@ -1409,7 +1438,7 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
   flex-shrink: 0;
 }
 .status-pill--rebuilt, .status-pill--rebuild, .status-pill--rebuild_queued { background: var(--success-bg); color: var(--success); }
-.status-pill--skip_ignored, .status-pill--skip_optional_not_installed { background: var(--neutral-bg); color: var(--neutral); }
+.status-pill--skip_ignored, .status-pill--skip_optional_not_installed, .status-pill--skip_own_copy { background: var(--neutral-bg); color: var(--neutral); }
 .status-pill--skip_no_archive, .status-pill--skip_open_fomod { background: var(--warning-bg); color: var(--warning); }
 .status-pill--failed_mismatch_not_touched, .status-pill--failed_extraction_not_touched,
 .status-pill--failed_extraction_no_prior_data { background: var(--danger-bg); color: var(--danger); }
@@ -1468,14 +1497,23 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
    columns sideways as their own pill text changes length. Scoped to the table body's own cells
    (matches the mockup exactly) rather than the header, since a table's column width is driven by its
    widest real cell either way. */
-#ucv2ApplyProgressTableBody .ucv2-apply-status-col { width: 170px; min-width: 170px; }
+#ucv2ApplyProgressTableBody .ucv2-apply-status-col { width: 260px; min-width: 260px; white-space: nowrap; } /* room for "Downloading… 123 MB of 1.25 GB" */
+/* What a running Retry is doing: one line of a fixed height beside its button, never changing the row's size. */
+.ucv2-retry-status { flex: 0 1 340px; min-width: 0; height: 20px; line-height: 20px; margin-left: auto; text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; }
+.ucv2-missing-callout { margin: 16px 0; }
+.callout ul.ucv2-missing-list { list-style: none; margin: 10px 0 0; padding-left: 0; }
+.ucv2-missing-list li { font-size: 13.5px; margin: 4px 0; }
+/* Failed rows on the update's result: one left edge, the one the title's words start at. */
+.ucv2-problem-group { padding-left: 1.65em; }
+.callout ul.ucv2-hang-rows { list-style: none; margin: 0 0 4px; padding-left: 0; }
+.ucv2-hang-rows li { margin: 6px 0; }
+.ucv2-hang-rows .ucv2-problem-text p, .ucv2-group-reason p { margin: 4px 0; }
+.ucv2-group-reason { margin: 0 0 6px; }
 /* A Remove row fades and vanishes once its removal genuinely completes, rather than lingering with a
    "Removed"/"Enabled" pill that doesn't really apply to a removal -- matches the mockup's own real
    behavior + comment ("once a Remove actually completes, that row disappears entirely"). A FAILED
    remove stays visible instead (ucv2UpdateApplyProgressRow never adds this class for ok:false), so a
    real problem is never silently hidden. Ported verbatim from the mockup's own keyframes. */
-tr.apply-row--leaving { animation: rowLeave .5s ease forwards; }
-@keyframes rowLeave { 0% { opacity: 1; transform: translateY(0); } 70% { opacity: 0; } 100% { opacity: 0; transform: translateY(-6px); } }
 .status-pill--spin { display: inline-flex; align-items: center; gap: 6px; }
 .status-pill__spinner {
   width: 11px; height: 11px; border: 2px solid rgba(255, 255, 255, .25); border-top-color: currentColor;
@@ -1627,6 +1665,13 @@ tr.apply-row--leaving { animation: rowLeave .5s ease forwards; }
 .modal--critical { border-color: var(--danger); }
 .modal--critical h2 { color: var(--danger); }
 .error-modal-text { white-space: pre-line; line-height: 1.55; font-size: 14px; max-height: 55vh; overflow-y: auto; }
+/* "Your Vortex Bridge is out of date" pop-up: its body is the shared banner template, whose own title is
+   dropped because the pop-up's <h2> already says it. */
+.bridge-update-modal .callout__title { display: none; }
+.bridge-update-modal .modal__scroll { font-size: 14px; line-height: 1.55; }
+.bridge-update-modal ol { padding-left: 22px; }
+.bridge-update-path { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+.bridge-update-error { color: var(--warning); font-size: 13px; margin: 0; }
 
 /* Numbered step list inside a modal (2026-09-05, PGPatcher's ModruleSync hand-off modal -- a real
    "here's what to do next, in order" walkthrough, the first place this app needed one). Same
@@ -1819,6 +1864,10 @@ tr.apply-row--leaving { animation: rowLeave .5s ease forwards; }
    visible text -- see afStripArchiveSuffix() in archive-finder-app.js. */
 .af-arch-cell { display: flex; align-items: center; gap: 8px; }
 .af-arch-name { color: var(--text); }
+/* "Found in collection" cell: one line, ellipsis, count pill when several; full list on hover (title). */
+.af-coll-cell { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 360px; }
+.af-coll-names { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.af-coll-inline { margin-left: 10px; }
 .af-copy-btn {
   opacity: 0; flex: none; background: none; border: none; color: var(--text-muted); cursor: pointer;
   font-size: 13px; padding: 3px 5px; border-radius: 6px; line-height: 1;
@@ -2275,6 +2324,18 @@ tr.apply-row--leaving { animation: rowLeave .5s ease forwards; }
 .rc-selection-bar__left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .rc-link-btn { background: none; border: none; padding: 0; font: inherit; font-size: 12.5px; color: var(--accent); text-decoration: underline; cursor: pointer; }
 .rc-link-btn:hover { color: var(--accent-hover); }
+/* Safe Collection Removal's result: the table of problems inside its warning box, and the folded lists of what
+   worked. Long names wrap; nothing scrolls sideways. */
+.rc-result-box { overflow-wrap: anywhere; }
+.rc-result-table { table-layout: fixed; margin-top: 12px; }
+.rc-result-table th:first-child { width: 42%; }
+.plan-table.rc-result-table th:first-child, .plan-table.rc-result-table td:first-child { white-space: normal; }
+.rc-result-table td { overflow-wrap: anywhere; font-size: 13.5px; }
+.plan-table.rc-result-table tbody tr:nth-child(even), .plan-table.rc-result-table tbody tr:hover { background: transparent; }
+.rc-result-list summary strong { color: var(--text); }
+.rc-result-list ul { list-style: none; margin: 0; padding: 0; font-size: 13px; overflow-wrap: anywhere; }
+.rc-result-list li { margin: 4px 0; }
+.rc-result-tick { color: var(--success); }
 
 /* Acknowledged tier's own small-note treatment, matching the small-note shape .mismatch-note uses
    for a different (danger) case -- --neutral instead of --warning (this isn't a severity, so it
@@ -2637,6 +2698,8 @@ tr.apply-row--leaving { animation: rowLeave .5s ease forwards; }
 .pgp-link-btn:hover { color: var(--accent-hover); text-decoration: underline; }
 .pgp-link-btn:disabled { color: var(--text-muted); cursor: default; }
 .pgp-link-btn:disabled:hover { text-decoration: none; }
+/* PGPatcher error and result text from the server: its own line breaks, and long paths that wrap. */
+.pgp-message { white-space: pre-line; overflow-wrap: anywhere; }
 .pgp-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 12px; }
 /* Split-per-panel toolbar (each .pgp-panel now owns its own copy, between its header and body)
    trims the margin to fit inside a card instead of spanning the full width above both panels --
@@ -2731,3 +2794,6 @@ tr.apply-row--leaving { animation: rowLeave .5s ease forwards; }
 .mm-restore-summary { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 12px 0 4px; font-size: 13.5px; }
 .mm-restore-summary dt { font-weight: 600; color: var(--muted); }
 .mm-restore-summary dd { margin: 0; word-break: break-all; }
+/* Settings > Logs: each checkbox's hint and the days list sit under its label, not under the box. */
+.field-group p.log-indent { margin-left: 26px; }
+#settingsLogKeepDaysInput { flex: none; margin-left: 6px; padding: 5px 10px; }

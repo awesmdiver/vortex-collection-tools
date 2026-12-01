@@ -23,6 +23,7 @@ const { spawn } = require('child_process');
 const { createRouter } = require('./rebuild-routes');
 const { createSyncRouter } = require('./sync-routes');
 const { createSettingsRouter } = require('./settings-routes');
+const { createBridgeUpdate } = require('./bridge-update-routes');
 const { createStatsRouter } = require('./stats-routes');
 const { createWorkThroughRouter } = require('./work-through-routes');
 const { createRulesGeneratorRouter } = require('./rules-generator-routes');
@@ -95,21 +96,17 @@ function main() {
         process.exit(2);
     }
 
+    appConfig.turnAppLogOnOnce(); // before the config is read, so this start already logs
     const fileConfig = appConfig.loadConfig();
 
-    // Application-level log (2026-08-26, lib/app-logger.js) -- opt-in, off by default. Initialized
+    // Application-level log (2026-08-26, lib/app-logger.js) -- on by default. Initialized
     // as early as possible in main() (right after config is readable at all) so it captures as much
     // of real startup as it can, including the resolved-config dump right below, and the App Data
     // migration's own console.log/error calls right after this block -- genuinely can't be any
     // earlier than this -- the decision itself comes from config.json, which isn't loaded until
     // the line above.
-    let appLogPath = null;
-    if (fileConfig.appLogEnabled) {
-        appLogPath = require('../lib/app-logger').initAppLogger();
-        console.log(`[startup] Application log enabled -- writing to ${appLogPath}`);
-    } else {
-        require('../lib/app-logger').initConsoleStamp(); // the time in front of every console line, log file or not
-    }
+    const { logPath: appLogPath, problem: appLogProblem } = require('../lib/app-logger').startAppLog(!!fileConfig.appLogEnabled);
+    if (appLogPath) console.log(`[startup] Application log enabled -- writing to ${appLogPath}`);
 
     // App Data one-time migration (2026-09-14, "split Logs from App Data") -- a no-op until
     // appDataDir is actually set, and a no-op again on every startup after the real move already
@@ -178,7 +175,11 @@ function main() {
     app.use(express.static(path.join(__dirname, 'public')));
     app.use('/api/rebuild', createRouter(config));
     app.use('/api/sync', createSyncRouter(config));
-    app.use('/api/settings', createSettingsRouter());
+    // "Your Vortex Bridge is out of date": one instance for the banners and the start-up pop-up, so the
+    // pop-up is offered once per start and the version line is logged once.
+    const bridgeUpdate = createBridgeUpdate();
+    app.use('/api/settings', createSettingsRouter({ bridgeUpdate, appLogProblem }));
+    app.use('/api/bridge-update', bridgeUpdate.router);
     // Newest-release notice for the header: read-only, answers from memory (lib/update-check.js).
     const updateChecker = createUpdateChecker({ currentVersion: TOOL_VERSION });
     app.get('/api/update-state', (req, res) => {
@@ -266,6 +267,39 @@ function main() {
         res.json({ ok: true });
     });
 
+    // Update Collection's "Vortex isn't open" question: is Vortex running right now (tells "closed" from
+    // "open but the helper is not answering"), and can we start it (do we know where Vortex.exe is).
+    app.get('/api/update-collection-v2-vortex-status', (req, res) => {
+        const launcher = require('../lib/vortex-launcher');
+        const running = syncLib.isVortexRunning();
+        const exeFound = !!launcher.findVortexExe({ savedPath: appConfig.loadConfig().vortexExePath });
+        res.json({ running, exeFound });
+    });
+    // Starts Vortex like a player would. Never stops or restarts one that is already running. With
+    // { pick: true } it first asks for Vortex.exe with a file picker and remembers the answer.
+    app.post('/api/update-collection-v2-start-vortex', async (req, res) => {
+        const launcher = require('../lib/vortex-launcher');
+        if (syncLib.isVortexRunning()) return res.json({ ok: false, reason: 'already-running' });
+        if (req.body && req.body.pick) {
+            let picked;
+            try {
+                const { pickOpenFileAsync } = require('../lib/vortex-sync/win-dialog');
+                picked = await pickOpenFileAsync({ title: 'Select Vortex.exe', filter: 'Vortex (Vortex.exe)|Vortex.exe|Programs (*.exe)|*.exe' });
+            } catch (e) {
+                return res.status(500).json({ error: `File picker failed: ${e.message}` });
+            }
+            if (!picked) return res.json({ ok: false, reason: 'cancelled' });
+            if (!launcher.isVortexExeName(picked) || !require('fs').existsSync(picked)) return res.json({ ok: false, reason: 'bad-file' });
+            appConfig.saveConfig({ vortexExePath: picked });
+        }
+        const result = launcher.startVortex({
+            isRunning: () => syncLib.isVortexRunning(),
+            find: () => launcher.findVortexExe({ savedPath: appConfig.loadConfig().vortexExePath }),
+        });
+        if (result.ok) console.log('[vortex-bridge] Update Collection started Vortex for the player.');
+        res.json(result);
+    });
+
     app.get('/api/bridge-status', async (req, res) => {
         const available = await bridgeClient.checkBridgeAvailable(syncLib.GAME_ID);
         res.json({ available });
@@ -323,6 +357,8 @@ function main() {
     });
 
     server = app.listen(config.port, config.host, () => {
+        // Only once this copy is the one running, and in the background: the start never waits for it.
+        require('../lib/log-cleanup').startLogCleanup({ keep: [appLogPath] });
         // A browser can't navigate to 0.0.0.0 -- that only means "all interfaces" as a bind
         // address. Always open/print a real loopback URL for local browsing; the bind-address line
         // below is what actually tells the user whether the network can reach it too.
@@ -330,6 +366,9 @@ function main() {
         const browseUrl = `http://${isLoopback ? config.host : '127.0.0.1'}:${config.port}`;
         console.log(`Vortex Collection Tools running at ${browseUrl}`);
         updateChecker.start();
+        bridgeUpdate.logAtStart().catch(() => {});
+        // A saved Premium key turns "Download missing archives automatically" on (lib/auto-download-setting.js).
+        require('../lib/auto-download-setting').refreshPremium();
         // A Health Check pause that a crash or a failed restore left behind is put back now (only while the
         // switches still read as off); if Vortex is not up yet it is tried again at the start of the next job.
         require('../lib/health-check-pause').recoverPendingSnapshot().catch(() => {});

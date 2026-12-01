@@ -13,12 +13,18 @@
 const path = require('path');
 const { openFolderInExplorer, revealInExplorer } = require('../lib/open-in-explorer');
 const express = require('express');
+const { isOwnDummyMaster } = require('../lib/esp-writer');
 const missingMastersScan = require('../lib/missing-masters-scan');
 const espWriter = require('../lib/esp-writer');
 const syncLib = require('../lib/vortex-sync/lib');
 const appConfig = require('../lib/app-config');
+const { isAutoDownloadOn } = require('../lib/auto-download-setting');
 const { rebuildSingleMod } = require('../lib/rebuild-single-mod');
 const bridgeClient = require('../lib/vortex-bridge-client');
+const { buildModFromVortexState, buildModFromLiveData } = require('../lib/build-mod-from-vortex-state');
+const { assertModNotIgnored, rulesUnreadable, collectionsFromLive, modIgnored } = require('../lib/rebuild-write-guard');
+const { createLeftAloneCheck, restoreFolderVerdict } = require('../lib/rebuild-own-copy');
+const { createRestoredMemory } = require('../lib/missing-masters-restored');
 // Restore (2026-08-23) reads Archive Finder's own index and reuses Rebuild Missing Files' own
 // extract-to-scratch-then-copy shape. Deliberately NOT archive-finder-routes.js's POST /extract:
 // that route persists its outputFolder as the user's new Archive Finder default, so restoring into
@@ -31,6 +37,80 @@ const { loadCollection } = require('../lib/collection-parser');
 // naming shapes here, which re-introduced a bug download-naming.js had already been fixed for -- see
 // docs/SHARED-CODE-MAP.md's version-parsing section.
 const { parseVersionFromDownloadName } = require('../lib/download-naming');
+
+// Finds a mod's entry (and its recorded FOMOD `choices`) in any installed collection by the archive's own md5, so
+// Restore replays what was originally picked. Exact on purpose: it is the same archive or it is not. Returns the
+// collection.json entry plus __collectionName, or null. (Deleted by mistake in fb0d122, 2026-08-23, which left every
+// Restore failing with "findRecordedModByMd5 is not defined".)
+function findRecordedModByMd5(stagingDir, md5) {
+    if (!stagingDir || !md5) return null;
+    let entries;
+    try {
+        entries = fs.readdirSync(stagingDir, { withFileTypes: true });
+    } catch {
+        return null;
+    }
+    for (const e of entries) {
+        if (!e.isDirectory()) continue;
+        const collectionJsonPath = path.join(stagingDir, e.name, 'collection.json');
+        if (!fs.existsSync(collectionJsonPath)) continue;
+        let parsed;
+        try {
+            parsed = loadCollection(collectionJsonPath);
+        } catch {
+            continue; // unreadable -- skip rather than fail the whole lookup
+        }
+        for (const m of parsed.mods || []) {
+            if (m.source && String(m.source.md5).toLowerCase() === String(md5).toLowerCase()) {
+                return { ...m, __collectionName: (parsed.info && parsed.info.name) || e.name };
+            }
+        }
+    }
+    return null;
+}
+
+// Which Nexus file a restored archive is, for the "your own newer copy stays" check: from the collection that records
+// it, else from Vortex's own download record of the same archive, else from the record already in that folder. null =
+// not known (then only the folder itself can be checked).
+function restoredFileIdentity({ recorded, downloadsData, existing, md5 }) {
+    if (recorded && recorded.source && recorded.source.modId != null && recorded.source.fileId != null) return recorded;
+    const same = (value) => !!value && String(value).toLowerCase() === String(md5).toLowerCase();
+    const record = Object.values((downloadsData && downloadsData.files) || {}).find((f) => same(f.fileMD5));
+    const info = (record && record.modInfo) || {};
+    const ids = (info.nexus && info.nexus.ids) || {};
+    const meta = info.meta || {};
+    if (ids.modId != null && ids.fileId != null) {
+        const fileInfo = (info.nexus && info.nexus.fileInfo) || {};
+        return {
+            name: info.name || (info.nexus && info.nexus.modInfo && info.nexus.modInfo.name) || fileInfo.name,
+            version: meta.fileVersion || fileInfo.version || info.version,
+            source: { type: 'nexus', modId: ids.modId, fileId: ids.fileId, md5, logicalFilename: meta.logicalFileName || fileInfo.name },
+        };
+    }
+    const a = (existing && existing.attributes) || {};
+    if (same(a.fileMD5) && a.modId != null && a.fileId != null) {
+        return { name: a.modName || a.name, version: a.version, source: { type: 'nexus', modId: a.modId, fileId: a.fileId, md5, logicalFilename: a.logicalFileName } };
+    }
+    return null;
+}
+
+// Throws (MOD_IGNORED, with the verdict's words) when Restore would write the older file beside, or over, the player's
+// own newer copy, or cannot tell. A switched-off copy does not count.
+async function assertRestoreLeavesNewerCopy({ data, recorded, targetFolder, md5, stagingDir }) {
+    const downloadsData = await bridgeClient.getAllDownloads();
+    if (!downloadsData) throw rulesUnreadable('the downloads list did not answer');
+    const file = restoredFileIdentity({ recorded, downloadsData, existing: data.mods[targetFolder], md5 });
+    const inFolder = restoreFolderVerdict({ liveMods: data.mods, enabledKeys: data.enabledModKeys, targetFolder, md5, version: file && file.version });
+    if (inFolder) throw modIgnored(inFolder);
+    if (!file) return;
+    const collections = await collectionsFromLive(data, stagingDir);
+    const home = collections.find((c) => (c.listedMods || []).some((m) => m.source && String(m.source.md5).toLowerCase() === String(md5).toLowerCase()));
+    const verdict = createLeftAloneCheck({
+        liveMods: data.mods, enabledKeys: data.enabledModKeys, rules: collections.flatMap((c) => c.rules),
+        listedMods: home ? home.listedMods : [file],
+    })(file, targetFolder);
+    if (verdict) throw modIgnored(verdict);
+}
 
 function createMissingMastersRouter(config) {
     const router = express.Router();
@@ -45,6 +125,10 @@ function createMissingMastersRouter(config) {
         return resolvedTarget === resolvedBase || resolvedTarget.startsWith(resolvedBase + path.sep);
     }
 
+    // 409 answers for the ignore check (lib/rebuild-write-guard.js); null = some other error.
+    const guardAnswer = (e) => (e.code === 'MOD_IGNORED' ? { error: 'mod-ignored', message: e.message }
+        : (e.code === 'RULES_UNREADABLE' ? { error: 'rules-unreadable', message: e.message } : null));
+
     function vortexRunningGate(res) {
         if (syncLib.isVortexRunning()) {
             res.status(409).json({ error: 'vortex-running', message: 'Vortex is currently running. Close it completely and try again.' });
@@ -53,7 +137,9 @@ function createMissingMastersRouter(config) {
         return false;
     }
 
-    router.get('/scan', (req, res) => {
+    const restoredMemory = createRestoredMemory({ stagingDir: staging, maxAgeMs: config.switchReadMaxAgeMs });
+
+    router.get('/scan', async (req, res) => {
         if (!skyrimDataDir || !pluginsListDir) {
             return res.json({ configured: false, total: 0, problemMasters: [], unreadable: [] });
         }
@@ -67,7 +153,9 @@ function createMissingMastersRouter(config) {
             // Lets the Rebuild This Mod confirm dialog state plainly whether it WILL auto-download a
             // missing archive, rather than hedging with "if turned on in Settings" -- the client
             // already knows the answer by the time it needs to say anything.
-            const { downloadMissingArchives, missingMastersRecognizeEslifier } = appConfig.loadConfig();
+            const { missingMastersRecognizeEslifier } = appConfig.loadConfig();
+            const downloadMissingArchives = isAutoDownloadOn();
+            await restoredMemory.apply(result.problemMasters);
             res.json({
                 configured: true, ...result, downloadMissingArchivesEnabled: !!downloadMissingArchives,
                 // Read fresh per scan (like downloadMissingArchivesEnabled above) -- lets the client
@@ -136,6 +224,9 @@ function createMissingMastersRouter(config) {
         if (path.basename(targetPath) !== name || !isInside(dummyMastersOutputDir, targetPath)) {
             return res.status(400).json({ error: 'That file is not inside your Dummy Masters output folder.' });
         }
+        if (fs.existsSync(targetPath) && !isOwnDummyMaster(targetPath)) {
+            return res.status(400).json({ error: "That file isn't a placeholder this tool made, so it was left alone." });
+        }
         try {
             fs.rmSync(targetPath, { force: true });
             res.json({ ok: true });
@@ -179,14 +270,25 @@ function createMissingMastersRouter(config) {
             // deliberately not a separate per-click option here, so this behaves identically to
             // however the user already configured Rebuild Collection's own auto-download behavior,
             // rather than needing two different toggles for the same underlying capability.
-            const { downloadMissingArchives } = appConfig.loadConfig();
+            const downloadMissingArchives = isAutoDownloadOn();
+            const mod = bridgeData
+                ? buildModFromLiveData(bridgeData.mods, vortexModId, syncLib.GAME_ID)
+                : await buildModFromVortexState({ stateDir: state, gameId: syncLib.GAME_ID, vortexModId });
+            // Asked right before anything is downloaded or extracted: a mod a collection has ignored is left alone.
+            // Only the staging files are written here, so a switched-off mod stays switched off.
+            await assertModNotIgnored({
+                target: { vortexModId, source: mod.source, installed: true },
+                liveData: bridgeData, stagingDir: staging, stateDir: state,
+            });
             const result = await rebuildSingleMod({
                 vortexModId, gameId: syncLib.GAME_ID, stateDir: state, downloadsDir: downloads, stagingDir: staging,
                 allowAutoDownload: !!downloadMissingArchives,
-                liveMods: bridgeData ? bridgeData.mods : null,
+                liveMods: bridgeData ? bridgeData.mods : null, mod, collectionModId: mod.bundleCollectionModId || null,
             });
             res.json({ ...result, source });
         } catch (e) {
+            const answer = guardAnswer(e);
+            if (answer) return res.status(409).json(answer);
             res.status(500).json({ error: e.message });
         }
     });
@@ -426,6 +528,20 @@ function createMissingMastersRouter(config) {
                 if (!mod.source.md5) mod.source.md5 = md5;
                 if (!mod.source.fileSize) mod.source.fileSize = stat.size;
 
+                // Asked before the extraction, and again before Vortex is told about the mod (extracting a big one takes
+                // minutes). Both times from a fresh read; the answer is also what says whether it was switched off.
+                const readAndAssert = async () => {
+                    const data = await bridgeClient.getAllMods();
+                    if (!data || !data.mods || !Array.isArray(data.enabledModKeys)) throw rulesUnreadable('the mod list did not answer');
+                    await assertModNotIgnored({
+                        target: { vortexModId: targetFolderName, source: mod.source, installed: !!data.mods[targetFolderName] },
+                        liveData: data, stagingDir: staging, stateDir: state,
+                    });
+                    await assertRestoreLeavesNewerCopy({ data, recorded, targetFolder: targetFolderName, md5, stagingDir: staging });
+                    return data;
+                };
+                await readAndAssert();
+
                 restoreState.percent = 25;
                 const result = await rebuildSingleMod({
                     vortexModId: targetFolderName, gameId: syncLib.GAME_ID, stateDir: state,
@@ -441,20 +557,32 @@ function createMissingMastersRouter(config) {
                 }
 
                 restoreState.percent = 80;
-                restoreState.text = 'Adding mod to Vortex and enabling\u2026';
-                const vortexMod = {
-                    id: targetFolderName, state: 'installed', type: '', installationPath: targetFolderName,
-                    attributes: { name: mod.name || targetFolderName, installTime: new Date().toISOString() },
-                };
-                const created = await bridgeClient.createMod(targetFolderName, vortexMod);
-                if (!created) throw new Error("Files were extracted, but Vortex couldn't register this as a new mod -- check Vortex's own log.");
-                // Director's call: enabled by default. A restored mod the user then has to go and
-                // switch on themselves isn't really restored.
-                const enabled = await bridgeClient.setModEnabled(targetFolderName, true);
+                const now = await readAndAssert();
+                // The mod keeps whatever it had (director, 2026-11-28). Vortex still has its record: nothing is registered
+                // again and its switch is not touched. No record, but every other record of this same archive is switched
+                // off: registered, and left off. Otherwise Vortex has forgotten it, and it is switched on as before.
+                const existing = now.mods[targetFolderName];
+                const copies = Object.keys(now.mods).filter((id) => String((now.mods[id].attributes || {}).fileMD5 || '').toLowerCase() === md5.toLowerCase());
+                const switchedOff = existing ? !now.enabledModKeys.includes(targetFolderName)
+                    : copies.length > 0 && !copies.some((id) => now.enabledModKeys.includes(id));
+                restoreState.text = switchedOff ? 'Adding mod to Vortex (keeping it switched off)\u2026' : 'Adding mod to Vortex and enabling\u2026';
+                let enabled = !switchedOff;
+                if (!existing) {
+                    const vortexMod = {
+                        id: targetFolderName, state: 'installed', type: '', installationPath: targetFolderName,
+                        attributes: { name: mod.name || targetFolderName, installTime: new Date().toISOString() },
+                    };
+                    const created = await bridgeClient.createMod(targetFolderName, vortexMod);
+                    if (!created) throw new Error("Files were extracted, but Vortex couldn't register this as a new mod -- check Vortex's own log.");
+                    // Director's call: enabled by default. A restored mod the user then has to go and
+                    // switch on themselves isn't really restored.
+                    if (!switchedOff) enabled = await bridgeClient.setModEnabled(targetFolderName, true);
+                }
+                restoredMemory.remember(name, targetFolderName, switchedOff);
                 restoreState = {
                     active: false, done: true, percent: 100,
                     result: {
-                        ok: true, enabled, targetFolderName,
+                        ok: true, enabled, keptDisabled: switchedOff || undefined, targetFolderName,
                         // rebuild-mod.js reports files it left alone because a .ghost sibling means
                         // the user deliberately disabled them -- passed straight through so the
                         // client can still say so rather than looking like it silently skipped part

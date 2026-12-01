@@ -7,6 +7,7 @@
 // a fresh Vortex-closed check, mirroring the Rebuild Collection flow's gate exactly.
 
 const express = require('express');
+const own = require('../lib/own-files');
 const fs = require('fs');
 
 const runner = require('../lib/sync-runner');
@@ -452,7 +453,7 @@ function createSyncRouter(config) {
     // "Create Backup" in step 1. Same "not configured yet" shape as GET /backups above.
     router.get('/backups-info', (req, res) => {
         if (!syncBackupRoot) return res.json({ backupRoot: null, count: 0 });
-        res.json({ backupRoot: syncBackupRoot, count: runner.listBackups(syncBackupRoot).length });
+        res.json({ backupRoot: syncBackupRoot, count: runner.listOwnBackups(syncBackupRoot).length });
     });
     const deleteSyncBackupsSession = createSseSession();
 
@@ -464,9 +465,9 @@ function createSyncRouter(config) {
 
     router.post('/delete-backups', (req, res) => {
         if (!syncBackupRoot) return res.status(400).json({ error: 'No Update Collection backups folder is configured.' });
-        const backups = runner.listBackups(syncBackupRoot);
+        const backups = runner.listOwnBackups(syncBackupRoot);
         deleteWithProgress(deleteSyncBackupsSession, res, 'backup', backups, (b) => {
-            fs.rmSync(b.filePath, { force: true });
+            own.removeFile(b.filePath);
         });
     });
 
@@ -477,7 +478,7 @@ function createSyncRouter(config) {
     // via POST /restore-state above) -- no Vortex-closed gate needed, this never touches live state.
     router.get('/state-backups-info', (req, res) => {
         try {
-            res.json({ count: runner.listStateBackups().length });
+            res.json({ count: runner.listOwnStateBackups().length });
         } catch (e) {
             res.status(500).json({ error: e.message });
         }
@@ -493,12 +494,12 @@ function createSyncRouter(config) {
     router.post('/delete-state-backups', (req, res) => {
         let backups;
         try {
-            backups = runner.listStateBackups();
+            backups = runner.listOwnStateBackups();
         } catch (e) {
             return res.status(500).json({ error: e.message });
         }
         deleteWithProgress(deleteStateBackupsSession, res, 'Vortex backup', backups, (b) => {
-            fs.rmSync(b.dir, { recursive: true, force: true });
+            runner.deleteStateBackup(b.dir);
         });
     });
 

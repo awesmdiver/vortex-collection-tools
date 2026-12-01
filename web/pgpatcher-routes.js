@@ -23,6 +23,8 @@ const express = require('express');
 const { createSseSession } = require('./sse-session');
 const bridgeClient = require('../lib/vortex-bridge-client');
 const syncLib = require('../lib/vortex-sync/lib');
+const runReport = require('../lib/pgtools-run-report');
+const { getWritableLogsDir, isLoggingOn } = require('../lib/app-config');
 const { pickOpenFileAsync } = require('../lib/vortex-sync/win-dialog');
 
 // Resolved the same way lib/sevenzip.js resolves 7z.exe -- bundled copy first (build-release.ps1's
@@ -49,7 +51,8 @@ function resolvePgtoolsExe() {
 function runPgtools(args, opts = {}) {
     const { onSpawn, onLine } = opts;
     return new Promise((resolve, reject) => {
-        const child = spawn(resolvePgtoolsExe(), args, { windowsHide: true });
+        // Every engine command goes through here, so the logging switch covers all of them.
+        const child = spawn(resolvePgtoolsExe(), runReport.pgtoolsRunArgs(args, isLoggingOn()), { windowsHide: true });
         if (onSpawn) onSpawn(child);
         let stdout = '';
         let stderr = '';
@@ -69,30 +72,17 @@ function runPgtools(args, opts = {}) {
     });
 }
 
-// The last handful of log lines, for an error message -- pgtools' own spdlog output can be pages
-// long on a real ~2000-mod install; only the tail is ever useful for "what actually went wrong."
+// The last handful of log lines, for the build's own success event.
 function tail(text, lines) {
     const parts = text.split(/\r?\n/).filter(Boolean);
     return parts.slice(-lines).join('\n');
 }
 
-// The real "what went wrong" text for a failed pgtools run (queue: pgpatcher-real-error-empty) --
-// confirmed real bug, live: every "Real error:" message came back BLANK on a genuine pgtools
-// failure. Root cause: pgtools never configures its own spdlog sink (PGTools/src/main.cpp only
-// calls set_pattern/set_level), so it falls back to spdlog's own default logger, which writes EVERY
-// level -- including the spdlog::critical/error line that actually explains a failure -- to
-// STDOUT, not stderr (confirmed reading PGLib/src/util/Logger.cpp and PGTools/src/main.cpp
-// directly; this project's own onLine progress-parsing already only ever reads child.stdout, for
-// the same reason). Both call sites here were tailing `stderr`, which pgtools essentially never
-// writes to on its own -- only a hard native crash (an unhandled C++ exception's own terminate()
-// handler) would ever put anything there. So: stdout is the primary source, stderr is appended
-// only if it actually has content, covering that crash case too without ever showing an empty
-// "Real error:" again for an ordinary logged failure.
-function tailProcessOutput(stdout, stderr, lines) {
-    const out = tail(stdout, lines);
-    const err = stderr.trim() ? tail(stderr, lines) : '';
-    if (out && err) return `${out}\n${err}`;
-    return out || err || '(pgtools exited with no output)';
+// Every real run's whole output goes to the Logs folder, whatever happened (lib/pgtools-run-report.js). With logging off
+// nothing is saved and this answers undefined, so no message points at a log (null = it should have been saved and wasn't).
+function savePgtoolsLog(kind, args, result) {
+    const dir = getWritableLogsDir('pgpatcher');
+    return dir ? runReport.saveRunLog(dir, kind, args, result) : undefined;
 }
 
 // Turns pgtools' own real spdlog lines into live progress events for /load -- confirmed by reading
@@ -209,13 +199,19 @@ function readPgpatcherSettings(cfgDir) {
     // heavycuirass_1.nif): our build rejected it as "no changes" and wrote nothing, while the real
     // GUI produced a real output file for it -- this exact patcher being silently missing is why.
     if (postPatcher.disableprepatchedmaterials) patchers.push('restoredefaultshaders');
+    const globalPatcher = params.globalpatcher || {};
+    if (globalPatcher.recalculatebounds) patchers.push('recalculatebounds');
     // globalpatcher.fixeffectlightingcs, unlike the above, genuinely has no consumer anywhere --
     // confirmed via a full-repo grep (2026-08-20): it's read into PGConfig's own struct and
     // round-tripped back out to settings.json, but nothing, not even the GUI itself, ever reads
     // params.GlobalPatcher.fixEffectLightingCS to do anything with it. Left unmapped deliberately --
     // there's genuinely nothing to map it to.
     const outputDir = params.output && params.output.dir;
-    return { patchers, outputDir, settingsPath };
+    // The rest of params.processing (only DynDOLOD files / PGLite, BodySlide ShapeData, rule lists,
+    // dev mode, multithreading) and output.pluginlang are read by pgtools itself through --cfg-dir.
+    // Zipped output is the one setting this tool can't follow: Vortex needs the loose files.
+    const zipOutput = !!(params.output && params.output.zip);
+    return { patchers, outputDir, zipOutput, settingsPath };
 }
 
 function requireConfigured(config, res) {
@@ -599,6 +595,8 @@ async function ensureOutputModRegisteredAndEnabled(outputDir) {
     }
 }
 
+const ZIP_OUTPUT_MESSAGE = "🛑 Nothing was built.\nPGPatcher is set to zip its output, and this tool needs unzipped files so Vortex can use them. Turn off the zip option in PGPatcher's output settings, save, then click **Build** again.";
+
 const OUTPUT_MOD_CONFIRM_MESSAGE = 'PGPatcher’s own previous output is still deployed in your Data folder. Disabling it (and redeploying) makes sure this run doesn’t process its own prior output as input — this can take a few minutes. Would you like to disable it and redeploy?\n\nIf not, click Cancel, disable and redeploy directly in Vortex yourself, then click Start again.';
 const OUTPUT_MOD_AUTO_DISABLE_FAILED_MESSAGE = "🛑 PGPatcher's own previous output is still deployed in your Data folder, and it couldn't be disabled automatically. Disable it yourself in Vortex (and redeploy) first -- you can re-enable it afterward once this run finishes.";
 
@@ -860,14 +858,15 @@ function createPgpatcherRouter(config) {
             const jsonOutput = path.join(workDir, 'conflicts.json');
             const outputDir = path.join(workDir, 'unused-output');
 
-            runPgtools([
+            const scanArgs = [
                 'conflicts',
                 settings.patchers.join(','),
                 '--source', cfg.source,
                 '--output', outputDir,
                 '--cfg-dir', cfg.cfgDir,
                 '--json-output', jsonOutput,
-            ], {
+            ];
+            runPgtools(scanArgs, {
                 // Real bug found live (2026-08-21, director's own report): the frontend's own Cancel
                 // button had no way to know cancel is only real once pgtools has actually spawned --
                 // /load/cancel 404s ("No load is currently running") for the whole preflight output-mod
@@ -884,6 +883,7 @@ function createPgpatcherRouter(config) {
                 },
             }).then(async ({ code, stdout, stderr }) => {
                 currentLoadChild = null;
+                const logPath = savePgtoolsLog('scan', scanArgs, { code, stdout, stderr, cancelled: loadCancelled });
                 // Real bug found live (2026-08-21, director's own report): this used to call
                 // reenableAllIfNeeded() (both DynDoLOD AND the output mod) unconditionally right here,
                 // BEFORE branching on cancelled/failed/succeeded -- so a genuinely successful load
@@ -905,7 +905,7 @@ function createPgpatcherRouter(config) {
                 if (code !== 0) {
                     const result = await finalizeDyndolodAndOutputMod(cfg, settings, dyndolodDisabledThisRequest, emitIfCurrent);
                     const note = result.dyndolodReenableFailed ? DYNDOLOD_REENABLE_FAILED_NOTE : '';
-                    emitIfCurrent({ type: 'error', message: `pgtools conflicts failed (exit ${code}): ${tailProcessOutput(stdout, stderr, 20)}${note}`, done: true, error: true, outputModPendingReenable: result.outputModPendingReenable, dyndolodOfferEnable: result.dyndolodOfferEnable });
+                    emitIfCurrent({ type: 'error', message: `⚠️ Couldn't read your mods.\n${runReport.failureReasonText(code, stdout, stderr)}${runReport.savedLogNote(logPath)}${note}`, done: true, error: true, outputModPendingReenable: result.outputModPendingReenable, dyndolodOfferEnable: result.dyndolodOfferEnable });
                     return;
                 }
                 let mods;
@@ -1206,6 +1206,27 @@ function createPgpatcherRouter(config) {
         // it is today.
         if (!(await requireBridgeAvailable(res))) return;
 
+        // Never build on top of old output. Asked before anything is changed (no plugin switched off,
+        // no mod disabled, no backup moved): can the engine clear the output folder? Reads only.
+        if (settings.zipOutput) {
+            return res.status(400).json({ error: 'zip-output-unsupported', message: ZIP_OUTPUT_MESSAGE });
+        }
+        const checkArgs = ['checkoutput', '--output', settings.outputDir];
+        let check;
+        try {
+            check = await runPgtools(checkArgs);
+        } catch (e) {
+            check = { code: null, stdout: '', stderr: e.message };
+        }
+        const checkPassed = !runReport.outputBlockedMessage(settings.outputDir, check, null);
+        if (!checkPassed) {
+            const checkLog = savePgtoolsLog('check', checkArgs, check);
+            return res.status(400).json({
+                error: 'output-blocked',
+                message: runReport.outputBlockedMessage(settings.outputDir, check, checkLog),
+            });
+        }
+
         // Real interactive disable -> build -> re-enable flow (2026-08-21 v3 -- see this file's own
         // "Real DynDoLOD.esp disable" section header for the full rebuild writeup). EACH GATE NOW ACTS
         // AS SOON AS ITS OWN CONFIRM LANDS (director's own explicit fix, 2026-08-21): DynDoLOD's own
@@ -1403,6 +1424,24 @@ function createPgpatcherRouter(config) {
                 }
             }
 
+            // What the output folder holds now, so a run that doesn't finish can say truthfully
+            // whether it changed anything. null = couldn't look.
+            const lookAtOutput = async () => {
+                try {
+                    return await runReport.snapshotFolder(settings.outputDir);
+                } catch (e) {
+                    console.error(`[pgpatcher] couldn't read the output folder: ${e.message}`);
+                    return null;
+                }
+            };
+            emitIfCurrent({ type: 'phase', message: 'Checking your current output…' });
+            const outputBefore = await lookAtOutput();
+            const outputState = async () => {
+                const after = outputBefore && await lookAtOutput();
+                const change = after ? runReport.compareSnapshots(outputBefore, after) : null;
+                return runReport.outputStateAfterFailure({ outputDir: settings.outputDir, backupPath, change });
+            };
+
             runPgtools(pgtoolsArgs, {
                 // Same fix as /load's own onSpawn -- see that route's own comment for the full bug
                 // writeup. currentBuildChild only exists from here on, so this is the real moment
@@ -1414,24 +1453,26 @@ function createPgpatcherRouter(config) {
                 },
             }).then(async ({ code, stdout, stderr }) => {
                 currentBuildChild = null;
+                const logPath = savePgtoolsLog('build', pgtoolsArgs, { code, stdout, stderr, cancelled: buildCancelled });
                 if (buildCancelled) {
+                    const left = await outputState();
                     const result = await finalizeDyndolodAndOutputMod(cfg, settings, dyndolodDisabledThisRequest, emitIfCurrent);
                     const note = result.dyndolodReenableFailed ? DYNDOLOD_REENABLE_FAILED_NOTE : '';
-                    emitIfCurrent({ type: 'error', message: `Cancelled.${note}`, done: true, error: true, cancelled: true, outputModPendingReenable: result.outputModPendingReenable, dyndolodOfferEnable: result.dyndolodOfferEnable });
+                    emitIfCurrent({ type: 'error', message: `Cancelled.${note}`, done: true, error: true, cancelled: true, outputNote: left.note, outputIncomplete: left.incomplete, outputModPendingReenable: result.outputModPendingReenable && !left.incomplete, dyndolodOfferEnable: result.dyndolodOfferEnable });
                     return;
                 }
                 if (code !== 0) {
+                    const left = await outputState();
                     const result = await finalizeDyndolodAndOutputMod(cfg, settings, dyndolodDisabledThisRequest, emitIfCurrent);
                     const note = result.dyndolodReenableFailed ? DYNDOLOD_REENABLE_FAILED_NOTE : '';
-                    const backupNote = backupPath
-                        ? ` Your previous output was backed up before this build started and is safe at ${backupPath}.`
-                        : '';
                     emitIfCurrent({
                         type: 'error',
-                        message: `⚠️ The build failed (exit ${code}).${backupNote}${note} Real error: ${tailProcessOutput(stdout, stderr, 20)}`,
+                        message: `⚠️ The build failed.\n${runReport.failureReasonText(code, stdout, stderr)}${runReport.savedLogNote(logPath)}${note}`,
                         done: true,
                         error: true,
-                        outputModPendingReenable: result.outputModPendingReenable,
+                        outputNote: left.note,
+                        // Half-written output is never offered for deploy.
+                        outputModPendingReenable: result.outputModPendingReenable && !left.incomplete,
                         dyndolodOfferEnable: result.dyndolodOfferEnable,
                     });
                     return;
@@ -1466,12 +1507,10 @@ function createPgpatcherRouter(config) {
                 });
             }).catch(async (e) => {
                 currentBuildChild = null;
+                const left = await outputState();
                 const result = await finalizeDyndolodAndOutputMod(cfg, settings, dyndolodDisabledThisRequest, emitIfCurrent);
                 const note = result.dyndolodReenableFailed ? DYNDOLOD_REENABLE_FAILED_NOTE : '';
-                const backupNote = backupPath
-                    ? ` Your previous output was backed up before this build started and is safe at ${backupPath}.`
-                    : '';
-                emitIfCurrent({ type: 'error', message: `⚠️ The build failed.${backupNote}${note} Real error: ${e.message}`, done: true, error: true, outputModPendingReenable: result.outputModPendingReenable, dyndolodOfferEnable: result.dyndolodOfferEnable });
+                emitIfCurrent({ type: 'error', message: `⚠️ The build failed.\n${e.message}${note}`, done: true, error: true, outputNote: left.note, outputModPendingReenable: result.outputModPendingReenable && !left.incomplete, dyndolodOfferEnable: result.dyndolodOfferEnable });
             });
         })();
     });

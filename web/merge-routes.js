@@ -44,6 +44,7 @@ const { scanCollectionPlugins, scanEslifierOutputPlugins, computeMasterDependent
 const { buildModFromLiveData, readModFromOpenDb } = require('../lib/build-mod-from-vortex-state');
 const { checkLoadList } = require('../lib/merge-preflight');
 const mergeRunnerV2 = require('../lib/merge-v2-runner');
+const mergeFiles = require('../lib/merge-record-files');
 const relinkScripts = require('../lib/relink-scripts');
 const { scanLightPluginValidity, setLightFlag } = require('../lib/esp-light-flag');
 const { readPluginHeader, FLAG_LIGHT_MASTER } = require('../lib/esp-header');
@@ -660,10 +661,13 @@ function createMergeRouter(config) {
         // logger appends synchronously as it goes, specifically so a genuine worker crash (an access
         // violation, not a catchable JS throw) still leaves a real partial file to read here.
         const mergeName = mergedBaseName; // identical computation -- computeMergeOutputPaths already derived this
+        // What is in the output folder before this merge writes anything, so deleting the saved merge later
+        // removes only what the merge made (lib/merge-record-files.js).
+        const fileList = mergeFiles.startFileList(mergeSubfolder, mergeName);
         const runMerge = (onProgress) => mergeRunnerV2.mergePluginsV2(itemsWithModAttrs, outputPath, gameDataDir, mergeName, method, onProgress)
             .then((r) => {
-                let logContent = '';
-                try { logContent = fs.readFileSync(r.logPath, 'utf8'); } catch { /* the file itself is the log; if it's unreadable there's nothing to show */ }
+                let logContent = r.logContent || ''; // set only when logging is off (no log file)
+                try { if (r.logPath) logContent = fs.readFileSync(r.logPath, 'utf8'); } catch { /* the file itself is the log; if it's unreadable there's nothing to show */ }
                 return {
                     method, recordCount: r.recordCount, overrideRecordCount: 0, eslFlagged: false,
                     qualificationReason: 'v2 engine -- ESL qualification not yet ported',
@@ -750,6 +754,16 @@ function createMergeRouter(config) {
                 }
             }
 
+            // After the merge's last write into its own folder.
+            if (result.mergeFolder) {
+                try {
+                    mergeFiles.writeFileList(fileList, result.mergeFolder);
+                } catch (e) {
+                    // Without the list, deleting this saved merge removes only the files known by name.
+                    console.warn(`[merge] couldn't save the list of files this merge made: ${e.message}`);
+                }
+            }
+
             // Relink Scripts -- proactive, not blind (2026-08-18, director's own explicit follow-up
             // ask: don't make this a "push the button and see" action the way zEdit's own UI is;
             // this tool already scans for free right after every build, so it does). Never lets a
@@ -788,7 +802,15 @@ function createMergeRouter(config) {
         if (!gameDataDir) return;
         try {
             const fidMap = JSON.parse(fs.readFileSync(path.join(mergeDataDir, 'map.json'), 'utf8'));
+            // The relinked scripts are the merge's files too: add them to its list, when it has one and they are
+            // written into its own folder.
+            const mergeName = path.basename(mergeDataDir).replace(/^merge - /, '');
+            const ownRecord = mergeFiles.hasFileList(mergeDataDir) && path.resolve(mergeDataDir) === path.resolve(outputDir, `merge - ${mergeName}`);
+            const fileList = ownRecord ? mergeFiles.startFileList(path.resolve(outputDir), mergeName) : null;
             const result = await relinkScripts.relinkScripts(entries, { gameDataDir, fidMap, mergedPluginFileName, outputDir });
+            if (fileList) {
+                try { mergeFiles.writeFileList(fileList, mergeDataDir); } catch (e) { console.warn(`[merge] couldn't add the relinked scripts to the merge's file list: ${e.message}`); }
+            }
             res.json(result);
         } catch (e) {
             res.status(500).json({ error: e.message });
