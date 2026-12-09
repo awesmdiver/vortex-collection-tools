@@ -278,7 +278,7 @@ const REPORTS_SUB_TAB_LABELS = {
   stats: { fallback: 'Stats Report', toolId: 'report-stats' },
   workthrough: { fallback: 'Work Through Report', toolId: 'report-workthrough' },
   updatecompare: { fallback: 'Update Compare Report', toolId: 'report-updatecompare' },
-  rulesgen: { fallback: 'Rules Generator Report', toolId: 'report-rulesgen' },
+  rulesgen: { fallback: 'Alignment Report', toolId: 'report-rulesgen' },
   workshop: { fallback: 'Workshop Report', toolId: 'report-workshop' },
   mergehistory: { fallback: 'Merge History', toolId: 'report-mergehistory' },
   mergeupdatereport: { fallback: 'Merge Update Status Report', toolId: 'report-mergeupdatereport' },

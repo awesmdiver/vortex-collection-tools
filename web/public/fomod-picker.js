@@ -691,7 +691,10 @@ function fomodRenderStep() {
   // The framing sentence only makes sense once -- real Vortex's own wizard drops it after page 1
   // too (just the title + step name from then on).
   introEl.style.display = stepIdx === 0 ? '' : 'none';
-  introEl.textContent = need.reason === 'open'
+  // presetSourceName: set by the Rules Generator's FOMOD match -- the picks come from another collection.
+  introEl.textContent = need.presetSourceName
+    ? `These options were picked in ${need.presetSourceName}. Anything marked (Preset) matches what that collection recorded; change what you like.`
+    : need.reason === 'open'
     ? "This mod's FOMOD has no saved choices — pick what you want installed, just like you would in Vortex."
     : "This mod's real install options changed since the collection recorded its choice, so it can't be replayed automatically -- make a fresh pick. Anything marked (Preset) matches what the collection originally recorded.";
   // Same "only on step 1" gating as the intro sentence above -- shown only when this session came

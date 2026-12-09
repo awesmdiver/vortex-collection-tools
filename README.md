@@ -41,9 +41,9 @@ A collection of focused utilities rounds out the workspace — clearing leftover
 ### 🧰 Main Tools
 
 * **Rebuild Collection**: Rebuilding massive collections inside Vortex takes hours and can chew through your system RAM. This tool extracts the same files — including your FOMOD choices — outside of Vortex at top speed, leaving mods you ignored alone, keeping switched-off mods off and leaving your own newer copy of a mod as it is. Turn on parallel extraction in Settings to unpack up to 8 mods at once and cut rebuild times by 2–3x. You can pause and resume whenever you want without re-extracting completed mods, and Nexus Premium users can download missing archives automatically. If a mod's FOMOD choices were never saved, click **Install** to pick them right here instead of reinstalling it in Vortex. It also leaves `.ghost` files (Vortex's markers for disabled files) intact so your custom file tweaks survive.
-* **Update Collection**: Updating a collection in Vortex normally wipes your Ignored and Disabled mod choices, forcing you to hunt down and re-disable dozens of mods by hand. This tool snapshots your choices before the update and restores them automatically once it's done. A mod you ignored stays ignored, even when the new revision has a newer file of it. An optional mod you have installed updates like any other, even if Vortex marks it Ignored; one you have not installed is only installed if you pick it. Your own newer copy of a mod is left as it is; if you have an older copy of your own turned on, it is updated when the collection lists the same or a newer version. With Nexus Premium it fetches the new mod files for you (on by default) and shows each download; if it can't, it tells you before you apply, with a link to each file. A file in your downloads folder is never deleted to make room for a new download unless the tools can show it is a bad copy of that same file. "Also delete the archive" only deletes a download the tools can show is that mod's own and nothing else uses. A step-by-step wizard previews every single change before applying it, and while it applies, every mod and its status stay on screen until the results appear, even if you reload the page.
+* **Update Collection**: Updating a collection in Vortex normally wipes your Ignored and Disabled mod choices, forcing you to hunt down and re-disable dozens of mods by hand. This tool snapshots your choices before the update and restores them automatically once it's done. A mod you ignored stays ignored, even when the new revision has a newer file of it. An optional mod you have installed updates like any other, even if Vortex marks it Ignored; one you have not installed is only installed if you pick it. Your own newer copy of a mod is left as it is; if you have an older copy of your own turned on, it is updated when the collection lists the same or a newer version. With Nexus Premium it fetches the new mod files for you (on by default) and shows each download; if it can't, it tells you before you apply, with a link to each file. A file in your downloads folder is never deleted to make room for a new download unless the tools can show it is a bad copy of that same file. "Also delete the archive" only deletes a download the tools can show is that mod's own and nothing else uses. A step-by-step wizard previews every single change before applying it, and while it applies, every mod and its status stay on screen until the results appear, even if you reload the page. A last step, **Review and clean up**, checks the result and fixes what Vortex was too busy to finish.
 * **Removed From Main**: When a main collection drops a mod, the upgraded mod you matched to it gets left behind, cluttering your load order. This tool lists the mods main dropped next to your matching mods, lets you untick any you want to keep, and deletes the rest from Vortex and from your collection. It makes a backup of your collection first, and nothing is deleted until you press the button.
-* **Rules Generator**: Collection updates often break custom "load after" rules when mods get renamed or replaced. This tool matches your old rules to their updated equivalents — even matching rules that point to older version numbers — so you don't have to rebuild your rule list from scratch.
+* **Align Collections**: Collection updates often break your custom "load after" rules when mods get renamed or replaced. This tool matches your old rules to their updated equivalents, so you don't rebuild them from scratch, and shows which mods are in only one of the two collections or at different versions.
 * **Merge Plugins**: Skyrim's plugin limit fills up fast. This tool bundles new-content plugins from your collections into a single merged file, ESL-flagging the result whenever possible (costing 0 load-order slots) while leaving your original files safe to disable. You can review all contents before merging.
 * **Safe Collection Removal**: Uninstalling a collection in Vortex can easily wipe out mods that your other collections still rely on. This tool scans your setup first, flags every shared mod, and lets you choose what to keep and what to delete — so you can clean up old collections without breaking anything else. When it's done, anything that went wrong is listed first with the reason, and what worked is folded away. If Vortex doesn't confirm a removal, you see what is still listed and can click Retry, which only finishes your original choice and checks again before removing anything.
 * **Save Cleaner** *(placeholder name)*: Find and clear out orphaned scripts left behind by mods you removed, with the real mod names attached — for Skyrim, Fallout 4, and Starfield saves.
@@ -56,10 +56,11 @@ A collection of focused utilities rounds out the workspace — clearing leftover
 * **Rebuild Missing Files**: When individual staging files go missing, Vortex makes you rebuild an entire collection just to get them back. This tool scans your collections, pinpoints missing files per mod, and restores just those files straight from your archives — fetching missing archives itself (Nexus Premium) so you can fix everything in one pass. If a mod's FOMOD choices were never saved, an **Install** button lets you pick its options and restore it without leaving the tool.
 * **Cycle Helper**: When Vortex detects a load-order cycle, it dumps every involved mod on screen at once without telling you which rule caused the loop. Snapshot your rules, pinpoint the exact conflicting rule, view it as a visual graph diagram, and test rule changes directly before returning to Vortex.
 * **Clear Update Flags**: Vortex's "Check for Updates" button often flags hundreds of mods with "Update Available" badges — even when a curated collection intentionally pins older, tested versions. This tool clears those stale badges in bulk directly from Vortex without touching your installed files, load order, or collection rules.
-* **PGPatcher Load Order Editor**: Replaces PGPatcher's bare-bones ordering screen with a full drag-and-drop load-order editor, reads your PGPatcher settings, and runs the command-line patcher behind the scenes with live phase-by-phase progress. *(Requires PGPatcher to be installed and configured once first — see Important Notes.)*
+* **PGPatcher Load Order Editor**: Replaces PGPatcher's bare-bones ordering screen with a full drag-and-drop load-order editor, reads your PGPatcher settings, and runs the command-line patcher behind the scenes with live phase-by-phase progress. Playing with PGLite instead? Pick it at Start: sort your mods and save the order for PGLite, with no build. *(The PGPatcher mode requires PGPatcher to be installed and configured once first — see Important Notes.)*
 * **File Retriever**: Enter a mod's Nexus ID and download specific files or older versions straight to your drive — no reinstalling or touching your collection required.
 * **Bulk Collection Editor**: Vortex only lets you add one mod to one collection at a time, through a dialog, which turns reorganising your own collections into an evening of clicking. Pick the collections you're working on, then add installed mods to all of them at once — or pick from the mods those collections already hold and remove them. Only what each collection's list says changes; nothing is ever uninstalled.
 * **Cleanup Duplicates** *(Beta)*: Vortex's own Version dropdown can end up showing the same mod more than once — sometimes an older version kept on purpose, sometimes just a leftover orphaned download. This tool finds every group, lets you tell true duplicates apart from versions you intentionally kept, and cleans them up for good.
+* **Armor & Clothing Cleaner** *(Beta)*: Close to Skyrim's 4,096 light plugin limit, armor and clothing mods are the easiest thing to cut, but they're scattered across collections and each comes with its own add-ons. This tool lists every armor, clothing and shield mod grouped with its add-ons and the collections they came from, so you can see exactly what to trim. It goes by your own Vortex categories, lets you exclude mods you want to keep out of it, and can show just the families that came from a single collection, or from none.
 
 ### 📊 Reports
 
@@ -89,7 +90,7 @@ Every tool above sticks to its plain, functional name across this README — her
 | ⚡ Rebuild Collection | ✨ Restoration | 💧 Project Purity | 🚀 Grav Drive Jump |
 | 🔄 Update Collection | 📯 The Herald | 🧠 Memory Den | 📡 Memory Fragment |
 | 🍂 Removed From Main | 🍂 The Unbinding | 🧹 RobCo Redundancy Purge | 🛰️ Stage Jettison |
-| 🔗 Rules Generator | ✒️ The Scribe | 📡 Relay Tower Network | 🌌 Quantum Entanglement |
+| 🔗 Align Collections | ✒️ The Archivist | 📡 Signal Alignment Array | 🌌 Orbital Alignment |
 | 🧬 Merge Plugins | 🔨 The Forge | ⚙️ Institute Sub-Assembly | 🛰️ Staryard Assembly Line |
 | 📦 Safe Collection Removal | 📦 The Quartermaster | 📦 Overseer's Inventory Quarantine | 📦 Neon Red-Tape Audit |
 | 🧩 Missing Masters | 🔮 The Augur | ⚠️ Vault-Tec Diagnostic Prompt | ⚠️ Structural Hull Breach |
@@ -161,14 +162,14 @@ Once installed, supported tools detect the Vortex Bridge automatically — no ap
 > | :--- | :--- | :--- |
 > | Reports, Missing Masters' scan, Mod Scrub's exclude list, Archive Finder | Works with Vortex open | Works with Vortex open |
 > | Rebuild Collection, Merge Plugins | **Vortex must be closed** | **Vortex must be closed** |
-> | Mod Scrub's scan, Missing Masters' **Rebuild This Mod**, Rebuild Missing Files, Cycle Helper, Rules Generator, Update Collection's review steps | **Vortex must be closed** | Works with Vortex open |
+> | Mod Scrub's scan, Missing Masters' **Rebuild This Mod**, Rebuild Missing Files, Cycle Helper, Align Collections, Update Collection's review steps | **Vortex must be closed** | Works with Vortex open |
 > | Clear Update Flags, PGPatcher Load Order Editor, Safe Collection Removal, Update Collection's **Apply** step | **Requires the Vortex Bridge — no offline path** | Works with Vortex open |
 
 > [!NOTE]
 > After rebuilding a collection, Vortex may show an **"External Changes"** prompt when you re-open it. This is expected — choose **"Use newer file"** or **"Save all changes"**.
 
 > [!CAUTION]
-> Tools that modify your Vortex setup (such as Update Collection's **Apply**, Rules Generator, Clear Update Flags, and Safe Collection Removal) write directly to Vortex. Full automatic backups are created before every write, but keeping your own regular backups of your Vortex data is always good practice.
+> Tools that modify your Vortex setup (such as Update Collection's **Apply**, Align Collections, Clear Update Flags, and Safe Collection Removal) write directly to Vortex. Full automatic backups are created before every write, but keeping your own regular backups of your Vortex data is always good practice.
 
 > [!WARNING]
 > **PGPatcher Load Order Editor requires initial PGPatcher setup.** This tool reads configuration files created by the standalone PGPatcher app. You need to install PGPatcher and run it at least once (save settings or generate a patch) before using this tool.
@@ -190,7 +191,7 @@ Once installed, supported tools detect the Vortex Bridge automatically — no ap
 ---
 
 * **Q: Why not just fix my rules in Vortex's Conflict Editor?**
-  > **Because collection updates often rename the exact mods your rules point to.** When a mod's name or version changes, your custom "load after" rules break, leaving you to rebuild your conflict list from scratch. Rules Generator automatically reconnects your existing rules to their updated equivalents, even across version bumps and renamed files.
+  > **Because collection updates often rename the exact mods your rules point to.** When a mod's name or version changes, your custom "load after" rules break, leaving you to rebuild your conflict list from scratch. Align Collections automatically reconnects your existing rules to their updated equivalents, even across version bumps and renamed files.
 
 ---
 
@@ -205,7 +206,7 @@ Once installed, supported tools detect the Vortex Bridge automatically — no ap
 ---
 
 * **Q: Does this tool modify my game save files?**
-  > **Only if you're using Save Cleaner — and only when you explicitly tell it to.** Save Cleaner is the single exception: its whole job is opening a specific save file you pick, finding orphaned Papyrus script data left behind by removed mods, and clearing it out. It never runs automatically or in the background, and it always creates a real backup of your save file before touching anything. Every other tool in the app (Rebuild Collection, Update Collection, Rules Generator, Merge Plugins, etc.) strictly touches your mod staging folder, downloaded archives, and Vortex's own settings — they never touch your game saves.
+  > **Only if you're using Save Cleaner — and only when you explicitly tell it to.** Save Cleaner is the single exception: its whole job is opening a specific save file you pick, finding orphaned Papyrus script data left behind by removed mods, and clearing it out. It never runs automatically or in the background, and it always creates a real backup of your save file before touching anything. Every other tool in the app (Rebuild Collection, Update Collection, Align Collections, Merge Plugins, etc.) strictly touches your mod staging folder, downloaded archives, and Vortex's own settings — they never touch your game saves.
 
 ---
 
@@ -245,6 +246,7 @@ Instructions for building from source, CLI commands, architecture overviews, and
 
 * **Vortex** ([Nexus Mods](https://www.nexusmods.com/about/vortex/)) — The mod manager this toolkit runs alongside.
 * **[PGPatcher](https://github.com/hakasapl/PGPatcher)** (hakasapl) — The PBR texture-patching utility driven by the PGPatcher Load Order Editor.
+* **[PGLite](https://github.com/hakasapl/PGPatcher)** (hakasapl, GPL-3.0): the in-game patcher the editor can save your load order for.
 * **Nexus Mods API** — Powers automated missing-archive downloads for Nexus Premium accounts.
 * **[xEdit](https://github.com/TES5Edit/TES5Edit)** and **[xedit-lib](https://github.com/matortheeternal/xedit-lib)** (Mator) — Plugin manipulation engine powering Merge Plugins via `XEditLib.dll`.
 * **[xeditlib](https://github.com/WingedGuardian/xeditlib)** and **[koffi](https://koffi.dev/)** — Node.js bindings for direct execution of `XEditLib.dll`.

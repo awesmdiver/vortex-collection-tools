@@ -34,8 +34,8 @@
     {
       "toolId": "rules-generator",
       "banner": "theme-assets/starfield/book/book-banner-starfield-quantum-entanglement.png",
-      "lore": "In high-energy research labs across the Settled Systems, quantum entanglement proves that two paired particles remain fundamentally linked across shifting states and realities. When an updated structural component replaces an obsolete assembly, re-establishing physical wiring by hand across thousands of relays invites catastrophic human error. Entangling the data stream allows the system to recognize the ancestor module instantly and bind the new unit to the existing grid. The connection synchronizes across the entire vessel without requiring manual recalibration of every individual conduit. It bridges the gap between old protocols and fresh revisions automatically.",
-      "whatItDoes": "Automatically maps your existing conflict-resolution rules onto newly updated mod versions so you don't have to rebuild them manually."
+      "lore": "Orbital Alignment plots two flight paths side by side, transferring proven course corrections from one trajectory to the other. Unmatched craft and shifted coordinates are logged separately, while neither fleet is altered.",
+      "whatItDoes": "Copies load-order rules from one collection to another and lists mods unique to either collection or at different versions. Review matches before applying; no mods are added or removed."
     },
     {
       "toolId": "merge",
@@ -98,6 +98,12 @@
       "whatItDoes": "Finds your own upgraded mods that were left behind when the main collection dropped the originals. It lists them, lets you uncheck any you want to keep, then backs up your collection and jettisons the rest from Vortex when you press the button."
     },
     {
+      "toolId": "armor-clothing-cleaner",
+      "banner": "theme-assets/starfield/book/book-banner-starfield-the-suit-locker.png",
+      "lore": "Before undocking for deep space, a conscientious crew checks the airlock lockers&mdash;not to jettison hardware, but to verify every seal, pack, and lining against the ship's registry. Spacesuits rarely travel alone; helmets, boost packs, visor tints, and flight uniforms orbit each base kit like moons around a gas giant. This ledger maps every family cleanly across your active manifests so you always know which rosters rely on what. Omit the pieces you want to overlook, and keep your cargo log clear without touching the hull.",
+      "whatItDoes": "Organizes every armor, clothing, and shield mod into families alongside their add-ons and highlights which collections depend on each. You can exclude items from the list to trim your working manifest without removing or deleting any mods."
+    },
+    {
       "toolId": "report-stats",
       "banner": "theme-assets/starfield/book/book-banner-starfield-starborn-telemetry.png",
       "lore": "Across dozens of jumps through the Unity, a Starborn monitors the subtle fluctuations in energy signatures and quantum degradation across every cycle. Sifting through miles of raw atmospheric sensor logs and reactor diagnostics by eye is a fool's errand when traversing the Settled Systems. Telemetry instruments process that raw data stream into actionable metrics, highlighting sub-optimal reactor outputs and strained grav drives before they fail. You immediately see where performance holds strong and which systems demand maintenance across your journey. It provides omniscient clarity across your ship's history without drowning you in raw technical logs.",
@@ -118,8 +124,8 @@
     {
       "toolId": "report-rulesgen",
       "banner": "theme-assets/starfield/book/book-banner-starfield-quantum-link-status.png",
-      "lore": "Long-range subspace relays connecting distant frontier outposts rely on precision quantum links that must verify their handshakes across parsecs. When a mass alignment routine runs across the communications network, engineers require immediate confirmation of which relays locked on and which dropped signal. This diagnostic readout categorizes every transmission channel, distinguishing seamless handshakes from links that require an engineer's manual override. You can immediately review the network's health and provide executive sign-off on any stubborn connection. It guarantees full transparency across your communications grid with zero guesswork.",
-      "whatItDoes": "Generates a clear summary showing which conflict rules were automatically linked and which ones require manual review."
+      "lore": "Orbital Alignment Status displays the telemetry readout: trajectories locked to course and vectors still requiring manual clearance.",
+      "whatItDoes": "Shows only which load-order rules copied over and which still need a decision."
     },
     {
       "toolId": "report-workshop",
@@ -155,7 +161,7 @@
       "toolId": "duplicate-version-cleanup",
       "banner": "theme-assets/starfield/book/book-banner-starfield-staryard-blueprint-arbitration.png",
       "lore": "Every long-haul vessel inevitably piles up iterative engineering schematics, superseded avionics firmware, and ghost CAD files across its onboard logs. Staryard Blueprint Arbitration runs a comprehensive manifest diagnostic across your ship's systems, isolating obsolete draft clutter from bespoke hull revisions still tethered to active flight modules. Stray debris is cleanly flushed from the drive and reconciled to pristine, shipyard-certified master specs, restoring immaculate telemetry across your entire fleet.",
-      "whatItDoes": "Scans your install (or one chosen collection) for mods showing more than one version in Vortex, tells real orphaned clutter apart from anything still legitimately needed elsewhere, and cleans up what you check off &mdash; remove, redownload, reinstall, replay any FOMOD choices, and reassign it back to every collection it belongs to."
+      "whatItDoes": "Scans your mods (or a chosen collection) for extra versions in Vortex drop-downs. It ticks extra copies of your current version, lists older versions for you to pick, and notes if a collection still uses them. It removes only what you tick&mdash;along with its downloads&mdash;and never touches the mod you are currently using."
     },
     {
       "toolId": "save-cleaner",

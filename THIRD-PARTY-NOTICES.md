@@ -98,7 +98,7 @@ minimatch releases used).
 matching the merge v2 asset handlers use throughout `lib/merge/asset-fs.js`/`asset-helpers.js`/
 `bsa-container.js` -- the same library zMerge's own `fileHelpers.js`/`bsaHelpers.js` build their own
 asset-discovery patterns on (its own `package.json` pins the older `minimatch: ^3.0.4`, itself ISC --
-this project uses the current `^10.2.6`).
+this project uses the current `^11.0.12`).
 
 ## BSA Browser (CLI)
 
@@ -135,6 +135,14 @@ entry.
   `--output`, `--cfg-dir`, `--consider-allmeshes`, `--relax-weight-validation`), an option to run without writing a log file (`--no-log-file`), a shared patcher-registration setup that
   matches the PGPatcher program, stopping when old output can't be cleared, a log file, and a build setting that keeps build
   folders out of the binaries. The fork's own commit history records each change.
+
+## PGLite
+
+**License: GNU GPLv3.**
+
+PGLite, the in-game version of PGPatcher, is by hakasapl ([`hakasapl/PGPatcher`](https://github.com/hakasapl/PGPatcher)).
+PGPatcher Load Order's PGLite mode writes the `modrules.json` that PGLite reads. Nothing of PGLite is bundled and none of
+its code is copied; its source was read only for where it keeps its files and how it writes them.
 
 ## 7-Zip
 

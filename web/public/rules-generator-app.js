@@ -74,10 +74,21 @@ function rgHandleError(e, retryFn) {
 // auto-skip already establishes.
 const RG_STEPS = ['Relationship check', 'Report', 'Exceptions'];
 let rgStep = 0;
+// True while the All clear box is up: there is no Exceptions step to go to then. Set only by rgSetAllClear.
+let rgAllClear = false;
+
+// The one place the All clear state changes, so the box, the Next button and the Exceptions pill cannot drift apart.
+// visibility (not display) keeps the footer row's height, so nothing moves.
+function rgSetAllClear(isClear) {
+  rgAllClear = isClear;
+  $rg('rgAllClearBanner').classList.toggle('hidden', !isClear);
+  $rg('rgResultsNextBtn').style.visibility = isClear ? 'hidden' : '';
+  rgRenderStepper();
+}
 
 function rgRenderStepper() {
   $rg('rgStepper').innerHTML = RG_STEPS.map((label, i) => {
-    const cls = i === rgStep ? 'active' : i < rgStep ? 'done' : '';
+    const cls = i === rgStep ? 'active' : i < rgStep ? 'done' : i === 2 && rgAllClear ? 'muted' : '';
     const num = i < rgStep ? '✓' : String(i + 1);
     return `<div class="merge-step ${cls}" data-step="${i}"><b>${num}</b>${label}</div>`;
   }).join('');
@@ -85,6 +96,7 @@ function rgRenderStepper() {
 
 function rgGoToStep(n) {
   if (n < 0 || n > 2) return;
+  if (n === 2 && rgAllClear) return;
   rgStep = n;
   rgRenderStepper();
   $rg('rgScreenRelCheck').classList.toggle('hidden', n !== 0);
@@ -124,6 +136,7 @@ let rgApplyCompleted = false;
 // A Set, not a single value -- multi-select, each badge toggles independently (workspace
 // UX-PRINCIPLES.md rule 7, applied app-wide 2026-08-15); empty shows all three sections.
 let rgSectionFilter = new Set();
+let rgShowEmpty = false; // true once "Show all" is pressed: then empty sections are drawn too (reset by every fresh analysis)
 const RG_SECTION_IDS = { ready: 'rgReadySection', review: 'rgReviewSection', nolink: 'rgNoLinkSection' };
 
 async function rgLoadPickers() {
@@ -191,7 +204,7 @@ async function rgLoadPickers() {
 
 function rgUpdateAnalyzeButton() {
   const ready = $rg('rgOldCollectionSelect').value && $rg('rgNewCollectionSelect').value;
-  $rg('rgAnalyzeBtn').disabled = !ready;
+  $rg('rgAnalyzeBtn').disabled = !ready || rgDiffRefreshing;
 }
 
 // Prevents picking the SAME collection for both dropdowns at once -- scoped to only whichever ONE
@@ -931,6 +944,11 @@ function rgRenderExceptionsStep(exceptions) {
   // decisions pending shows it (correctly, even right after a save -- that's a NEW warning, not the
   // stale pre-save one rgExcConfirmSwitch already hides explicitly).
   $rg('rgExcWarningBanner').classList.toggle('hidden', needsDecisionCount === 0);
+  // Nothing left to decide: Save my picks and Switch all have nothing to do, so they step out of sight. visibility (not
+  // display) keeps the row's height, so nothing moves.
+  const exceptionsSettled = needsDecisionCount === 0;
+  $rg('rgExcSaveBtn').style.visibility = exceptionsSettled ? 'hidden' : '';
+  $rg('rgExcSwitchAllBtn').style.visibility = exceptionsSettled ? 'hidden' : '';
 
   $rg('rgExcStatRow').innerHTML = `
     <div class="rg-rel-stat rg-rel-stat--warn"><div class="rg-rel-stat__num">${needsDecisionCount}</div><div class="rg-rel-stat__lbl">Need a decision</div></div>`;
@@ -990,13 +1008,210 @@ function rgRenderSummaryBadges() {
     badgeHtml('nolink', 'badge--neutral', nothingToDoCount, 'Nothing to do'),
     `<span class="badge badge--show-all${rgSectionFilter.size === 0 ? ' badge--filter-active' : ''}">Show all</span>`,
   ].join('');
+  // A section with nothing in it is not drawn (Ready to copy / Needs your input at 0), and when BOTH are 0 (All clear)
+  // the Nothing to do list is not drawn either: its badge is how to look at it. Pressing a badge shows exactly that section.
+  const readyCount = (result.pendingMapping || result.mapping).length;
+  const reviewCount = result.anomalies.length;
+  const allClear = readyCount === 0 && reviewCount === 0;
+  const emptyByDefault = { ready: readyCount === 0, review: reviewCount === 0, nolink: allClear };
   for (const [section, id] of Object.entries(RG_SECTION_IDS)) {
-    $rg(id).classList.toggle('hidden', rgSectionFilter.size > 0 && !rgSectionFilter.has(section));
+    const hidden = rgSectionFilter.size > 0 ? !rgSectionFilter.has(section) : (!rgShowEmpty && emptyByDefault[section]);
+    $rg(id).classList.toggle('hidden', hidden);
   }
+}
+
+// ---- The two mod lists side by side (design/mockup-rules-generator-differences.html): mods only on one
+// side, and matched mods at different versions. result.differences comes from computeListDifferences
+// (lib/rules-generator.js); the only thing worked out here is the effect of a Needs-your-input pick.
+// Advisory only: nothing in this block disables or confirms anything.
+let rgRenderGeneration = 0; // bumped by every rgRender, so a late Refresh answer never overwrites a newer result
+let rgDiffRefreshing = false;
+let rgDiffError = '';
+
+function rgDiffLists(result) {
+  const d = result.differences;
+  const pickedOld = new Set();
+  const versions = d.versionDiffs.slice();
+  (result.anomalies || []).forEach((a) => {
+    const pick = rgAnomalyOverrides[a.modKey];
+    if (pick === undefined || pick === '') return;
+    const candidate = a.candidates[Number(pick)];
+    if (!candidate) return;
+    pickedOld.add(candidate.targetKey);
+    const row = d.anomalyRows?.[a.modKey]?.[Number(pick)];
+    if (row) versions.push(row);
+  });
+  versions.sort((a, b) => a.name.localeCompare(b.name));
+  return { onlyOld: d.onlyOld.filter((m) => !pickedOld.has(m.modKey)), onlyNew: d.onlyNew, versions };
+}
+
+function rgDiffVersion(v) {
+  if (!v) return '';
+  return /^v/i.test(v) ? v : `v${v}`;
+}
+
+function rgDiffCell(text, tag = 'span', cls = '') {
+  return `<${tag}${cls ? ` class="${cls}"` : ''} title="${escHtmlRg(text)}">${escHtmlRg(text)}</${tag}>`;
+}
+
+function rgDiffEmptyBox(text) {
+  return `<div class="rg-diff__box rg-diff__box--empty"><h3><span class="rg-diff__dot rg-diff__dot--ok"></span>${rgDiffCell(text, 'span', 'rg-diff__title')}<span class="rg-diff__n">0</span></h3></div>`;
+}
+
+function rgDiffBox(title, count, hint, listClass, rowsHtml) {
+  return `<div class="rg-diff__box">
+    <h3><span class="rg-diff__dot"></span>${rgDiffCell(title, 'span', 'rg-diff__title')}<span class="rg-diff__n">${count}</span></h3>
+    <div class="rg-diff__hint">${hint}</div>
+    <ul class="${listClass}">${rowsHtml}</ul>
+  </div>`;
+}
+
+function rgDiffOnlyBox(name, mods, hint) {
+  if (!mods.length) return rgDiffEmptyBox(`No extras in ${name}`);
+  const rows = mods
+    .map((m) => `<li>${rgDiffCell(m.name, 'span', 'rg-diff__name')}<small>${escHtmlRg(rgDiffVersion(m.version))}</small></li>`)
+    .join('');
+  return rgDiffBox(`Only in ${name}`, mods.length, hint, 'rg-diff__list', rows);
+}
+
+function rgRenderDiffBlock() {
+  const el = $rg('rgDiffBlock');
+  const lists = rgLastResult?.differences ? rgDiffLists(rgLastResult) : null;
+  const extras = !!lists && (lists.onlyOld.length > 0 || lists.onlyNew.length > 0);
+  const show = !!lists && (extras || lists.versions.length > 0);
+  el.classList.toggle('hidden', !show);
+  // The All clear box must not say the collections line up while this block says they differ.
+  $rg('rgAllClearSame').classList.toggle('hidden', show);
+  $rg('rgAllClearDiffer').classList.toggle('hidden', !show);
+  if (!show) { el.innerHTML = ''; el.style.minHeight = ''; return; }
+
+  const d = rgLastResult.differences;
+  const oldName = rgLastResult.oldCollection.name;
+  const newName = rgLastResult.newCollection.name;
+  const mods = (n) => `${n} mod${n === 1 ? '' : 's'}`;
+  const counts = `${oldName} has ${mods(d.oldCount)}, ${newName} has ${mods(d.newCount)}.`;
+
+  const sides = extras
+    ? `<div class="rg-diff__cols">
+        ${rgDiffOnlyBox(oldName, lists.onlyOld, 'Add in Vortex if needed, or leave them out.')}
+        ${rgDiffOnlyBox(newName, lists.onlyNew, 'Remove in Vortex, or keep them.')}
+      </div>`
+    : '';
+  const versionRows = lists.versions
+    .map((v) => `<li>${rgDiffCell(v.name)}${rgDiffCell(rgDiffVersion(v.oldVersion))}${rgDiffCell(rgDiffVersion(v.newVersion))}</li>`)
+    .join('');
+  const versionBox = lists.versions.length
+    ? rgDiffBox('Different versions', lists.versions.length, 'Make them match in Vortex if you want, or keep them.', 'rg-diff__list rg-diff__list--versions',
+        `<li class="rg-diff__hd"><span>Mod</span>${rgDiffCell(oldName)}${rgDiffCell(newName)}</li>${versionRows}`)
+    : rgDiffEmptyBox('No version differences');
+
+  el.innerHTML = `
+    <div class="rg-diff__head">
+      <strong>${extras ? 'Mod lists differ' : 'Versions differ'}</strong>
+      ${rgDiffCell(counts, 'span', 'rg-diff__counts muted')}
+      <button type="button" class="btn btn--ghost btn--small rg-diff__refresh" data-rg-refresh${rgDiffRefreshing ? ' disabled' : ''}>${rgDiffRefreshing ? 'Refreshing…' : '↻ Refresh'}</button>
+    </div>
+    <div class="rg-diff__warn" aria-live="polite" title="${escHtmlRg(rgDiffError)}">${rgDiffError ? `⚠️ ${escHtmlRg(rgDiffError)}` : ''}</div>
+    ${sides}
+    ${versionBox}`;
+}
+
+// The same read "Find matching rules" does, without its full-page loading state.
+function rgDiffAwaitAnalysis() {
+  return new Promise((resolve, reject) => {
+    const es = new EventSource('/api/rules-generator/analyze/events');
+    const fail = (message) => { es.close(); reject(new Error(message || 'The analysis failed.')); };
+    es.onmessage = (msg) => {
+      const frame = JSON.parse(msg.data);
+      if (frame.type === 'done') { es.close(); resolve(frame); }
+      else if (frame.type === 'error') fail(frame.message);
+    };
+    es.onerror = () => fail();
+  });
+}
+
+// Swaps in a re-read of the SAME pair, keeping every pick. Picks are stored as positions in a list, so
+// each one is carried over by the mod it pointed at, and dropped if that mod is no longer offered.
+function rgApplyRefreshed(result) {
+  const before = rgLastResult;
+  const anomalyPicks = (before.anomalies || [])
+    .map((a) => ({ modKey: a.modKey, targetKey: a.candidates[Number(rgAnomalyOverrides[a.modKey] || NaN)]?.targetKey }))
+    .filter((p) => p.targetKey);
+  const rulesOf = (r, newModKey) => (r.mapping.find((m) => m.newModKey === newModKey)?.rulesToConsider || []).filter((x) => x.status !== 'unresolved');
+  const rulePicks = Object.entries(rgRuleOverrides)
+    .map(([key, value]) => {
+      const cut = key.lastIndexOf('::');
+      const newModKey = key.slice(0, cut);
+      const rule = rulesOf(before, newModKey)[Number(key.slice(cut + 2))];
+      return rule && { newModKey, rule, value };
+    })
+    .filter(Boolean);
+
+  Object.keys(rgAnomalyOverrides).forEach((k) => delete rgAnomalyOverrides[k]);
+  anomalyPicks.forEach((p) => {
+    const idx = result.anomalies.find((a) => a.modKey === p.modKey)?.candidates.findIndex((c) => c.targetKey === p.targetKey);
+    if (idx >= 0) rgAnomalyOverrides[p.modKey] = String(idx);
+  });
+  Object.keys(rgRuleOverrides).forEach((k) => delete rgRuleOverrides[k]);
+  rulePicks.forEach(({ newModKey, rule, value }) => {
+    const idx = rulesOf(result, newModKey).findIndex((r) => r.targetKey === rule.targetKey && r.type === rule.type);
+    if (idx >= 0) rgRuleOverrides[rgRuleOverrideKey(newModKey, idx)] = value;
+  });
+
+  const filter = [...rgSectionFilter];
+  const showEmpty = rgShowEmpty;
+  const exceptionPicks = { ...rgExceptionPicks };
+  const hasWork = result.mapping.some((m) => m.rulesToConsider.length > 0);
+  // Something new to copy since the last Apply: bring the Apply button back.
+  if (rgApplyCompleted && hasWork) {
+    rgApplyCompleted = false;
+    $rg('rgApplyDoneInfo').classList.add('hidden');
+  }
+  const needsDecision = (result.relationshipCandidates || []).some((c) => c.kind === 'missing' || c.kind === 'ambiguous');
+  if (hasWork || result.anomalies.length || needsDecision) rgSetAllClear(false);
+  // The block does not shrink under the person's pointer, so nothing below it jumps.
+  const block = $rg('rgDiffBlock');
+  block.style.minHeight = `${block.offsetHeight}px`;
+  rgConflictCache.clear();
+  rgRender(result);
+  filter.forEach((s) => rgSectionFilter.add(s));
+  rgShowEmpty = showEmpty;
+  rgRenderSummaryBadges();
+  if (result.exceptions) {
+    rgRenderExceptionsStep(result.exceptions);
+    Object.assign(rgExceptionPicks, exceptionPicks);
+    if (Object.keys(exceptionPicks).length) $rg('rgExcDecisionList').innerHTML = result.exceptions.skippedAlreadySet.map(rgRenderExceptionCard).join('');
+  }
+}
+
+// Re-reads the pair that is ON SCREEN (not whatever the two dropdowns say by now). Never writes.
+async function rgDiffRefresh() {
+  if (rgDiffRefreshing || !rgLastResult) return;
+  const generation = rgRenderGeneration;
+  const oldCollectionKey = rgLastResult.oldCollection.modKey;
+  const newCollectionKey = rgLastResult.newCollection.modKey;
+  rgDiffRefreshing = true;
+  rgDiffError = '';
+  $rg('rgAnalyzeBtn').disabled = true;
+  rgRenderDiffBlock();
+  try {
+    await rgApi('POST', '/api/rules-generator/analyze', { oldCollectionKey, newCollectionKey });
+    const result = await rgDiffAwaitAnalysis();
+    rgDiffRefreshing = false;
+    if (generation === rgRenderGeneration) rgApplyRefreshed(result);
+  } catch (e) {
+    // A request that never reached the server has no status; its browser message means nothing to a player.
+    if (generation === rgRenderGeneration) rgDiffError = e instanceof TypeError ? 'The analysis failed.' : e.message;
+  }
+  rgDiffRefreshing = false;
+  rgUpdateAnalyzeButton();
+  rgRenderDiffBlock();
 }
 
 function rgRender(result) {
   rgLastResult = result;
+  rgRenderGeneration++;
+  rgDiffError = '';
   rgShowLinksCount(result.linksSaved);
   // Flat name lookup by modKey across everything the analysis touched, so every render helper
   // above can just look a name up instead of threading full entries around.
@@ -1029,7 +1244,10 @@ function rgRender(result) {
   rgLastResult.pendingMapping = pendingMapping;
   rgLastResult.resolvedMapping = resolvedMapping;
 
+  rgRenderDiffBlock();
+
   rgSectionFilter.clear(); // fresh analysis -- always start showing all three sections
+  rgShowEmpty = false;
   rgRenderSummaryBadges();
 
   // Hidden entirely once rgApplyCompleted (see its own comment) -- re-clicking right after a real
@@ -1090,8 +1308,11 @@ async function rgCancelAnalyze() {
 function rgRenderAnalyzeResult(result, landStep) {
   rgApplyCompleted = false; // a genuine fresh analysis -- clears any stale Complete state from a previous Apply
   $rg('rgApplyDoneInfo').classList.add('hidden');
+  $rg('rgFomodCard').classList.add('hidden');
+  rgFomodSetWarnings([]);
   $rg('rgExcSaveDoneInfo').classList.add('hidden');
   $rg('rgExcWarningBanner').classList.add('hidden'); // re-shown by rgRenderExceptionsStep below if this fresh result actually has one
+  $rg('rgDiffBlock').style.minHeight = '';
   rgRender(result);
   // Step 3's own content, populated so it's reachable via the stepper pill even on a plain scan
   // (e.g. mismatches that already existed in Vortex from an earlier manual edit, independent of
@@ -1125,9 +1346,12 @@ function rgRenderAnalyzeResult(result, landStep) {
     if (missingCount === 0) {
       stepToShow = 1; // nothing requires a user decision on Step 1 -- skip to Report
     }
-    isFullyClean = missingCount === 0 && result.pendingMapping.length === 0 && result.anomalies.length === 0;
+    // A rule already set differently in Vortex is in none of the counts above, but it is a decision waiting on
+    // Exceptions. The other Exceptions lists (disabled, no shared files) only inform, so they do not count.
+    const needsDecision = (result.exceptions?.skippedAlreadySet || []).some((m) => m.skips.length > 0);
+    isFullyClean = missingCount === 0 && result.pendingMapping.length === 0 && result.anomalies.length === 0 && !needsDecision;
   }
-  $rg('rgAllClearBanner').classList.toggle('hidden', !isFullyClean);
+  rgSetAllClear(isFullyClean);
   rgGoToStep(stepToShow);
 }
 
@@ -1286,6 +1510,10 @@ function rgFinishApplyStream() {
 async function rgHandleApplyDone(result) {
   const statusEl = $rg('rgApplyStatus');
   statusEl.textContent = '';
+  // Compare the matched mods' FOMOD options first (real Step 2 Apply only), so the question card, if any, is
+  // drawn in the same pass as the result and nothing moves afterwards. Uses the pairs from BEFORE the fresh
+  // analysis below replaces rgLastResult.
+  const fomod = rgApplyConfirmSource === 'apply' ? await rgFomodLoadOffer(rgFomodPairsNow()) : { offer: null, warning: null };
   $rg('rgApplyDoneText').textContent =
     `${result.totalRulesWritten} rule(s) written across ${result.totalModsChanged} mod(s).`;
   $rg('rgApplyDoneInfo').classList.remove('hidden');
@@ -1307,6 +1535,8 @@ async function rgHandleApplyDone(result) {
     // (LevelDB doesn't flush the WAL to compacted SST files on close -- see vortex-sync/lib.js's
     // own "Staleness" comment). result.freshAnalysis carries zero staleness risk by construction.
     rgRender(result.freshAnalysis);
+    rgSetAllClear(false); // a write just happened: the Complete banner speaks for this result, never All clear
+    rgFomodShowCard(fomod.offer, fomod.warning);
     $rg('rgStepper').classList.remove('hidden');
     // Step 3 (Exceptions) -- refreshed regardless of source (harmless, keeps it accurate if the
     // user navigates there manually either way), but auto-NAVIGATION only ever happens for the
@@ -1360,6 +1590,201 @@ async function rgConfirmApply() {
   const es = new EventSource('/api/rules-generator/apply/events');
   rgApplyEventSource = es;
   es.onmessage = (msg) => rgHandleApplyEvent(JSON.parse(msg.data));
+}
+
+// ---- Match the FOMOD options after Apply to Vortex (queue: rules-generator-match-the-fomod-options-
+// after-apply-to-vortex). Only after the real Step 2 Apply. The server compares each matched mod's
+// recorded FOMOD options in the two collections' own collection.json; the walk-through is the SAME shared
+// picker Update Collection and Rebuild use (web/public/fomod-picker.js), its "options changed" case with the
+// old collection's picks as (Preset); finishing a mod is the same clean reinstall Rebuild Missing Files uses
+// (the mod's Vortex record is never touched, so it keeps its rules, collection membership and enabled state).
+// Nothing is said on success; trouble gets one amber line in #rgFomodWarn, whose space is always reserved. ----
+let rgFomodOffer = null; // { oldFolder, newFolder, oldCollectionName, newCollectionName, candidates }
+
+// The pairs the Apply just worked from: every matched pair, plus the ones the player picked in Needs your input.
+function rgFomodPairsNow() {
+  const r = rgLastResult;
+  if (!r) return [];
+  const pairs = (r.mapping || []).map((m) => ({ newModKey: m.newModKey, oldModKey: m.oldModKey }));
+  (r.anomalies || []).forEach((a) => {
+    const pick = rgAnomalyOverrides[a.modKey];
+    const cand = pick !== undefined && pick !== '' ? a.candidates[Number(pick)] : null;
+    if (cand) pairs.push({ newModKey: a.modKey, oldModKey: cand.targetKey });
+  });
+  return pairs;
+}
+
+function rgFomodSetWarnings(lines) {
+  const el = $rg('rgFomodWarn');
+  el.innerHTML = '';
+  (lines || []).forEach((line) => {
+    const p = document.createElement('div');
+    p.textContent = `⚠️ ${line}`;
+    el.appendChild(p);
+  });
+}
+
+// Run BEFORE the Apply result is drawn, so the card (when there is one) appears in the same pass as the
+// rest and nothing below it moves afterwards. Never throws; a slow answer is dropped after 20 seconds.
+// A check that did not finish (timed out or failed) is something wrong, so it says so (one line, reserved space).
+const RG_FOMOD_CHECK_FAILED = "Couldn't check the FOMOD options this time.";
+const RG_FOMOD_CHECK_TIMEOUT_MS = 20000; // the compare itself is ~10 ms; the wait is Vortex answering the mod list (large installs are slow)
+async function rgFomodLoadOffer(pairs) {
+  rgFomodOffer = null;
+  if (!pairs.length) return { offer: null, warning: null };
+  try {
+    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), RG_FOMOD_CHECK_TIMEOUT_MS));
+    const data = await Promise.race([
+      rgApi('POST', '/api/rules-generator/fomod-offer', {
+        oldCollectionKey: $rg('rgOldCollectionSelect').value,
+        newCollectionKey: $rg('rgNewCollectionSelect').value,
+        pairs,
+      }),
+      timeout,
+    ]);
+    if (!data) return { offer: null, warning: RG_FOMOD_CHECK_FAILED };
+    if (!data.ok) {
+      return { offer: null, warning: data.error === 'unreadable'
+        ? "Couldn't read both collections' files, so the FOMOD options weren't compared."
+        : data.message };
+    }
+    return { offer: data.candidates.length ? data : null, warning: null, checked: data.checked || [] };
+  } catch (e) {
+    return { offer: null, warning: RG_FOMOD_CHECK_FAILED };
+  }
+}
+
+// A plain (not amber) answer in the same reserved slot, for one that is not trouble. With names, the line is a
+// small heading over the mods that were compared; with none, it is just the line.
+function rgFomodSetNote(text, names) {
+  const el = $rg('rgFomodWarn');
+  el.innerHTML = '';
+  const listed = !!(names && names.length);
+  const p = document.createElement('div');
+  p.className = listed ? 'section-title' : 'muted';
+  p.textContent = text;
+  el.appendChild(p);
+  if (!listed) return;
+  const list = document.createElement('ul');
+  list.className = 'mod-summary-list rg-fomod-checked';
+  names.forEach((name) => {
+    const li = document.createElement('li');
+    li.textContent = name;
+    li.title = name;
+    list.appendChild(li);
+  });
+  el.appendChild(list);
+}
+
+// The Check FOMODs button: the same check Apply runs, on every matched pair the page holds (also ones whose rules are
+// already set), whether or not there is anything to apply. A pressed button always answers: unlike the automatic check
+// after Apply, "nothing differs" says so, over the mods it compared. The card is the same single card the Apply flow uses.
+async function rgFomodCheckNow() {
+  const btn = $rg('rgFomodCheckBtn');
+  if (btn.disabled) return;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  try {
+    const found = await rgFomodLoadOffer(rgFomodPairsNow());
+    rgFomodShowCard(found.offer, found.warning);
+    if (!found.offer && !found.warning) rgFomodSetNote('No FOMOD differences found.', found.checked);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+function rgFomodShowCard(offer, warning) {
+  rgFomodOffer = offer;
+  rgFomodSetWarnings(warning ? [warning] : []);
+  const card = $rg('rgFomodCard');
+  if (!offer) { card.classList.add('hidden'); return; }
+  const n = offer.candidates.length;
+  $rg('rgFomodCardTitle').textContent = 'Match the FOMOD options too?';
+  $rg('rgFomodCardBody').textContent =
+    `${n} of the matched mods ${n === 1 ? 'has' : 'have'} different install options in ${offer.oldCollectionName} than in ${offer.newCollectionName}. We can walk you through ${n === 1 ? 'it' : 'each one'} with the old options already picked.`;
+  const list = $rg('rgFomodCardList');
+  list.innerHTML = '';
+  offer.candidates.forEach((c) => {
+    const li = document.createElement('li');
+    const name = document.createElement('span');
+    name.className = 'rg-fomod-list__name';
+    name.textContent = c.name;
+    name.title = c.name;
+    const why = document.createElement('span');
+    why.className = 'rg-fomod-list__why';
+    why.textContent = c.why === 'not-picked-yet' ? 'not picked yet in this one' : 'options differ';
+    li.appendChild(name);
+    li.appendChild(why);
+    list.appendChild(li);
+  });
+  $rg('rgFomodGoBtn').disabled = false;
+  $rg('rgFomodNotNowBtn').disabled = false;
+  card.classList.remove('hidden');
+}
+
+function rgFomodCandidateByNeedKey(key) {
+  return rgFomodOffer && rgFomodOffer.candidates.find((c) => `${c.modId}:${c.fileId}` === key);
+}
+
+async function rgFomodStart() {
+  const offer = rgFomodOffer;
+  if (!offer) return;
+  $rg('rgFomodGoBtn').disabled = true;
+  $rg('rgFomodNotNowBtn').disabled = true;
+  const warnings = [];
+  const pickerBody = (extra) => ({ oldFolder: offer.oldFolder, newFolder: offer.newFolder, mods: offer.candidates, ...extra });
+  let data;
+  try {
+    data = await rgApi('POST', '/api/rules-generator/fomod-picker-data', pickerBody({}));
+  } catch (e) {
+    rgFomodSetWarnings([e.message || "Couldn't open the FOMOD options."]);
+    $rg('rgFomodGoBtn').disabled = false;
+    $rg('rgFomodNotNowBtn').disabled = false;
+    return;
+  }
+  (data.unavailable || []).forEach((u) => warnings.push(`${u.name} was skipped: its archive is not downloaded, or it has no FOMOD installer to read.`));
+  if (!data.needs.length) {
+    $rg('rgFomodCard').classList.add('hidden');
+    rgFomodSetWarnings(warnings);
+    return;
+  }
+  const ignored = new Set(); // need keys that went through "Install Anyway"
+  showFomodPicker(data.needs, {
+    reinstallWarning: true,
+    onIgnoreValidation: async (need) => {
+      ignored.add(need.modId);
+      const c = rgFomodCandidateByNeedKey(need.modId);
+      const retried = await rgApi('POST', '/api/rules-generator/fomod-picker-data', {
+        oldFolder: offer.oldFolder, newFolder: offer.newFolder, mods: c ? [c] : [], ignoreFomodValidation: true,
+      });
+      return retried.needs[0];
+    },
+    onCancel: () => {
+      $rg('rgFomodGoBtn').disabled = false;
+      $rg('rgFomodNotNowBtn').disabled = false;
+      rgFomodSetWarnings(warnings);
+    },
+    onDone: async (picksByModId) => {
+      $rg('rgFomodCardBody').textContent = 'Installing…';
+      for (const need of data.needs) {
+        const c = rgFomodCandidateByNeedKey(need.modId);
+        if (!c) continue;
+        try {
+          const { result } = await rgApi('POST', '/api/rules-generator/fomod-install', {
+            newFolder: offer.newFolder, modId: c.modId, fileId: c.fileId,
+            picks: picksByModId[need.modId] || {}, ignoreFomodValidation: ignored.has(need.modId),
+          });
+          if (!result.ok) warnings.push(`${c.name} could not be reinstalled${result.detail ? `: ${result.detail}` : '.'}`);
+        } catch (e) {
+          warnings.push(`${c.name} could not be reinstalled: ${e.message}`);
+        }
+      }
+      $rg('rgFomodCard').classList.add('hidden');
+      rgFomodSetWarnings(warnings);
+    },
+  });
 }
 
 // ---- Step 3 (Exceptions)'s own writes -- "Save my picks" (per-mod, only the mods actually flipped
@@ -1482,12 +1907,15 @@ window.rgLoadPickers = rgLoadPickers;
 // exactly as it does today; this function only ever resets what's already finished or what the
 // user is currently looking at.
 // ---- Link list: which main mod matches which new mod, saved per pair. The tool saves it by itself
-// after a successful Apply; this button does it for a pair built before that existed. Anything the
-// matching is unsure about is shown for a pick first, never saved as a guess. ----
+// after a successful Apply; this button does it for a pair built before that existed, so it only shows
+// while nothing is saved. Anything the matching is unsure about is shown for a pick first, never saved
+// as a guess. ----
 
 function rgShowLinksCount(n) {
   $rg('rgLinksRow').classList.remove('hidden');
   $rg('rgLinksCount').textContent = `Links saved for this pair: ${n ?? 0}`;
+  // visibility, not .hidden: the button keeps holding the row's height, so nothing below moves.
+  $rg('rgLinksBtn').style.visibility = n > 0 ? 'hidden' : '';
   $rg('rgLinksStatus').textContent = '';
 }
 
@@ -1561,9 +1989,12 @@ function rgResetOnEntry() {
   $rg('rgEmpty').classList.add('hidden');
   $rg('rgLoading').classList.add('hidden');
   $rg('rgStepper').classList.add('hidden');
-  $rg('rgAllClearBanner').classList.add('hidden');
+  rgSetAllClear(false);
   $rg('rgLinksRow').classList.add('hidden');
   $rg('rgApplyDoneInfo').classList.add('hidden');
+  $rg('rgFomodCard').classList.add('hidden');
+  rgFomodSetWarnings([]);
+  rgFomodOffer = null;
   $rg('rgExcSaveDoneInfo').classList.add('hidden');
   $rg('rgExcWarningBanner').classList.add('hidden');
   for (const id of Object.values(RG_SECTION_IDS)) $rg(id).classList.add('hidden');
@@ -1576,6 +2007,7 @@ function rgResetOnEntry() {
   Object.keys(rgRelationshipOverrides).forEach((k) => delete rgRelationshipOverrides[k]);
   rgApplyCompleted = false;
   rgSectionFilter.clear();
+  rgShowEmpty = false;
   rgExpandedItems.clear();
   rgExpandedAnomalies.clear();
   rgExpandedRelationships.clear();
@@ -1588,10 +2020,12 @@ window.rgResetOnEntry = rgResetOnEntry;
 document.addEventListener('DOMContentLoaded', () => {
   $rg('rgOldCollectionSelect').addEventListener('change', () => {
     rgSyncCollectionExclusion('rgOldCollectionSelect');
+    rgFomodSetWarnings([]); // the checked list belongs to the previous pair
     rgUpdateAnalyzeButton();
   });
   $rg('rgNewCollectionSelect').addEventListener('change', () => {
     rgSyncCollectionExclusion('rgNewCollectionSelect');
+    rgFomodSetWarnings([]); // the checked list belongs to the previous pair
     rgUpdateAnalyzeButton();
   });
   // Wrapped, not passed directly -- addEventListener hands the click's Event object as the first
@@ -1600,6 +2034,10 @@ document.addEventListener('DOMContentLoaded', () => {
   $rg('rgAnalyzeBtn').addEventListener('click', () => rgAnalyze());
   $rg('rgCancelAnalyzeBtn').addEventListener('click', rgCancelAnalyze);
   $rg('rgApplyBtn').addEventListener('click', rgOpenApplyConfirm);
+  $rg('rgDiffBlock').addEventListener('click', (e) => { if (e.target.closest('[data-rg-refresh]')) rgDiffRefresh(); });
+  $rg('rgFomodGoBtn').addEventListener('click', rgFomodStart);
+  $rg('rgFomodCheckBtn').addEventListener('click', rgFomodCheckNow);
+  $rg('rgFomodNotNowBtn').addEventListener('click', () => $rg('rgFomodCard').classList.add('hidden'));
   $rg('rgLinksBtn').addEventListener('click', rgSaveLinks);
   $rg('rgLinksModalCancel').addEventListener('click', () => $rg('rgLinksModal').classList.add('hidden'));
   $rg('rgLinksModalOk').addEventListener('click', rgConfirmSaveLinks);
@@ -1691,12 +2129,14 @@ document.addEventListener('DOMContentLoaded', () => {
   $rg('rgSummaryBadges').addEventListener('click', (e) => {
     if (e.target.closest('.badge--show-all')) {
       rgSectionFilter.clear();
+      rgShowEmpty = true;
       rgRenderSummaryBadges();
       return;
     }
     const badge = e.target.closest('.badge--clickable[data-section]');
     if (!badge) return;
     const section = badge.dataset.section;
+    rgShowEmpty = false;
     if (rgSectionFilter.has(section)) rgSectionFilter.delete(section); else rgSectionFilter.add(section);
     rgRenderSummaryBadges();
   });
@@ -1744,6 +2184,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const radio = e.target.closest('input[type="radio"][data-mod-key]');
     if (!radio) return;
     rgAnomalyOverrides[radio.dataset.modKey] = radio.value;
+    // A pick can change the mod-list block above; keep the radio that was clicked where it is.
+    const top = radio.getBoundingClientRect().top;
+    rgRenderDiffBlock();
+    window.scrollBy(0, radio.getBoundingClientRect().top - top);
   });
 
   // "Expand all" toggles to "Collapse all" once everything it controls is already open (see

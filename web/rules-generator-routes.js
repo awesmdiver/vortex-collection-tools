@@ -11,6 +11,13 @@ const rgLib = require('../lib/rules-generator');
 const bridgeClient = require('../lib/vortex-bridge-client');
 const { withHealthCheckPaused } = require('../lib/health-check-pause');
 const { createSseSession } = require('./sse-session');
+const path = require('path');
+const rgFomod = require('../lib/rules-generator-fomod');
+const collectionRunner = require('../lib/collection-runner');
+const { detectFomodChoiceNeed } = require('../lib/fomod-picker-data');
+const { savePicksToVortex } = require('../lib/vortex-live-fomod-choices');
+const { createWriteGuard } = require('../lib/rebuild-write-guard');
+const { findSevenZip } = require('../lib/sevenzip');
 
 // Real SSE-streamed progress for Analyze and Apply to Vortex (2026-08-25, closes
 // docs/UI-PATTERN-MAP.md's "Rules Generator — Analyze"/"Apply to Vortex" findings: static text, no
@@ -34,7 +41,9 @@ function tickingPhase(emit, phase, message) {
 
 function createRulesGeneratorRouter(config) {
     const router = express.Router();
-    const { staging, state } = config;
+    const { staging, downloads, state } = config;
+    const sevenZipExe = findSevenZip();
+    const offered = new Map(); // new collection folder -> "modId:fileId" of the mods /fomod-offer listed
 
     function vortexRunningGate(res) {
         if (syncLib.isVortexRunning()) {
@@ -453,6 +462,119 @@ function createRulesGeneratorRouter(config) {
             res.json({ ...result, source });
         } catch (e) {
             res.status(500).json({ error: e.message });
+        }
+    });
+
+    // ---- Match the FOMOD options after Apply to Vortex (queue: rules-generator-match-the-fomod-options-
+    // after-apply-to-vortex). Three small routes, all reusing what Update Collection / Rebuild already
+    // have: the compare reads both collections' own collection.json (lib/rules-generator-fomod.js, the
+    // same `choices` block and choicesEqual Update Collection uses); the picker data is
+    // detectFomodChoiceNeed (the shared picker's own data layer) asked as if the new mod had no recorded
+    // options, then turned into the picker's "options changed" case with the old collection's picks as
+    // the preset; the install is runner.installOpenFomodMod (the clean reinstall Rebuild Missing Files
+    // and Rebuild Collection already use, in place, so the mod keeps its rules, collection membership,
+    // overrides and enabled state: its Vortex record is never touched). ----
+    const folderIsPlain = (f) => typeof f === 'string' && f && path.basename(f) === f && f !== '.' && f !== '..';
+
+    // Which matched mods should be offered the walk-through. Read-only. Needs the Bridge for the mods' own
+    // modId/fileId; without it nothing is offered and the player is told once.
+    router.post('/fomod-offer', async (req, res) => {
+        const { oldCollectionKey, newCollectionKey, pairs } = req.body || {};
+        if (!oldCollectionKey || !newCollectionKey || !Array.isArray(pairs)) {
+            return res.status(400).json({ error: 'oldCollectionKey, newCollectionKey and pairs are required.' });
+        }
+        if (!staging) return res.json({ ok: true, candidates: [] });
+        try {
+            const bridgeAvailable = await bridgeClient.checkBridgeAvailable(syncLib.GAME_ID);
+            const live = bridgeAvailable ? await bridgeClient.getAllMods() : null;
+            if (!live) {
+                return res.json({ ok: false, error: 'vortex-running', message: 'Vortex is currently busy. Please wait for Vortex to finish its current activity, then try again.' });
+            }
+            const startedAt = Date.now();
+            const found = rgFomod.findFomodCandidates({
+                stagingDir: staging, liveMods: live.mods, oldCollectionKey, newCollectionKey, pairs,
+            });
+            if (found.ok) {
+                offered.set(rgFomod.collectionFolderName(live.mods, newCollectionKey), new Set(found.candidates.map((c) => `${c.modId}:${c.fileId}`)));
+            }
+            // Quiet, counts only: lets the design side read why a real run offered nothing.
+            console.log(found.ok
+                ? `[rules-generator-routes] fomod-offer: ${found.stats.pairs} pair(s), ${found.stats.matchedInBoth} found in both collection files, recorded options old=${found.stats.oldRecorded} new=${found.stats.newRecorded}, ${found.stats.qualified} qualified, ${Date.now() - startedAt} ms`
+                : `[rules-generator-routes] fomod-offer: ${pairs.length} pair(s), a collection file could not be read`);
+            if (!found.ok) return res.json({ ok: false, error: 'unreadable', message: found.error });
+            res.json({
+                ...found,
+                oldFolder: rgFomod.collectionFolderName(live.mods, oldCollectionKey),
+                newFolder: rgFomod.collectionFolderName(live.mods, newCollectionKey),
+            });
+        } catch (e) {
+            res.status(500).json({ error: e.message });
+        }
+    });
+
+    // The picker's own data for every offered mod, in one go. A mod whose archive cannot be read (not
+    // downloaded, or no FOMOD installer in it) comes back in `unavailable`, never as a guess.
+    router.post('/fomod-picker-data', async (req, res) => {
+        const { oldFolder, newFolder, mods, ignoreFomodValidation } = req.body || {};
+        if (!staging || !downloads) return res.status(400).json({ error: 'Set up the staging and downloads folders under Settings first.' });
+        if (!folderIsPlain(oldFolder) || !folderIsPlain(newFolder) || !Array.isArray(mods)) {
+            return res.status(400).json({ error: 'oldFolder, newFolder and mods are required.' });
+        }
+        try {
+            const oldRead = rgFomod.readCollectionJson(staging, oldFolder);
+            const newRead = rgFomod.readCollectionJson(staging, newFolder);
+            if (oldRead.error || newRead.error) return res.status(400).json({ error: oldRead.error || newRead.error });
+            const needs = [];
+            const unavailable = [];
+            for (const m of mods) {
+                const newMod = rgFomod.findListedMod(newRead.collection, m.modId, m.fileId);
+                const oldMod = rgFomod.findListedMod(oldRead.collection, m.oldModId, m.oldFileId);
+                if (!newMod || !oldMod) continue;
+                const key = `${newMod.source.modId}:${newMod.source.fileId}`;
+                const need = await detectFomodChoiceNeed({ ...newMod, choices: undefined }, downloads, sevenZipExe, false, undefined, !!ignoreFomodValidation, key);
+                if (!need) { unavailable.push({ modId: newMod.source.modId, fileId: newMod.source.fileId, name: newMod.name }); continue; }
+                needs.push({ modId: key, ...rgFomod.toPresetNeed(need, oldMod.choices, oldRead.name) });
+            }
+            res.json({ needs, unavailable });
+        } catch (e) {
+            res.status(500).json({ error: e.message });
+        }
+    });
+
+    // One finished mod: a clean reinstall from its archive with the picks (the same installOpenFomodMod
+    // Rebuild Missing Files uses), then the picks saved back to Vortex so it stays matched.
+    router.post('/fomod-install', async (req, res) => {
+        const { newFolder, modId, fileId, picks, ignoreFomodValidation } = req.body || {};
+        if (!staging || !downloads) return res.status(400).json({ error: 'Set up the staging and downloads folders under Settings first.' });
+        if (!folderIsPlain(newFolder) || modId == null || fileId == null) {
+            return res.status(400).json({ error: 'newFolder, modId and fileId are required.' });
+        }
+        // Only a mod the last offer for this collection listed.
+        if (!offered.get(newFolder)?.has(`${modId}:${fileId}`)) {
+            return res.status(409).json({ error: "Mod left alone — this page is out of date. Run Analyze again." });
+        }
+        try {
+            const guard = createWriteGuard({ collectionModId: newFolder, stagingDir: staging, stateDir: state, reuseMs: 0 });
+            const outcome = await collectionRunner.installOpenFomodMod({
+                collectionModId: newFolder, stagingDir: staging, downloadsDir: downloads, sevenZipExe, modId, fileId, picks,
+                ignoreFomodValidation: !!ignoreFomodValidation, ignoreRecordedChoices: true, guard,
+            });
+            const { mod: installedMod, choices: installedChoices, kind: outcomeKind, ...rebuiltFields } = outcome;
+            const status = outcomeKind === 'REBUILD' ? rebuiltFields.status : outcomeKind;
+            const detail = outcomeKind === 'REBUILD' ? rebuiltFields.detail : outcome.detail;
+            console.log(`[rules-generator-routes] fomod-install: modId=${modId} fileId=${fileId} -- ${status}${detail ? `: ${detail}` : ''}`);
+            let saved = false;
+            if (outcomeKind === 'REBUILD') {
+                try {
+                    const bridgeAvailable = await bridgeClient.checkBridgeAvailable(syncLib.GAME_ID);
+                    saved = (await savePicksToVortex(installedMod, installedChoices, { bridgeAvailable })).saved;
+                } catch (e) {
+                    console.warn(`[rules-generator-routes] fomod-install: saving picks to Vortex threw for "${installedMod.name}": ${e.message}`);
+                }
+            }
+            res.json({ result: { ok: status === 'REBUILT', status, detail, picksSaved: saved } });
+        } catch (e) {
+            res.status(e.code === 'MOD_IGNORED' || e.code === 'RULES_UNREADABLE' ? 409 : e.code === 'NOT_A_FOMOD' ? 409 : 500).json({ error: e.message });
         }
     });
 

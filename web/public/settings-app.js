@@ -216,7 +216,7 @@ $g('settingsBgTintMatchAccent').addEventListener('click', () => {
 // 'merge' is a real, pre-existing gap in this list (its rail row/pane exist, but it was never added
 // here) -- out of scope to fix as part of this change, flagged separately. 'cyclehelper' is added
 // correctly below so it doesn't repeat that gap.
-const SETTINGS_CATEGORY_ORDER = ['rebuild', 'update', 'missing', 'scrub', 'archive', 'cyclehelper', 'pgpatcher', 'savecleaner', 'paths', 'general'];
+const SETTINGS_CATEGORY_ORDER = ['rebuild', 'update', 'missing', 'scrub', 'armorclothing', 'archive', 'cyclehelper', 'pgpatcher', 'savecleaner', 'paths', 'general'];
 const SETTINGS_LAST_CATEGORY_KEY = 'settingsLastCategory';
 const SETTINGS_PINNED_KEY = 'settingsPinnedCategories';
 
@@ -463,6 +463,8 @@ async function loadSettings() {
   $g('settingsMergeStagingCopyDirInput').value = cfg.mergeStagingCopyDir || '';
   $g('settingsPgpatcherCfgDirInput').value = cfg.pgpatcherCfgDir || '';
   $g('settingsPgpatcherOutputBackupDirInput').value = cfg.pgpatcherOutputBackupDir || '';
+  $g('settingsPgliteDirInput').value = cfg.pgliteDir || '';
+  $g('settingsPgliteBrowseBtn').dataset.startDir = cfg.pgliteStartDir || '';
   $g('settingsSaveCleanerSavesDirInput').value = cfg.saveCleanerSavesDir || '';
   // saveCleanerSavesDirAutoDetected (GET-only, never sent back on save) -- set by web/settings-
   // routes.js's own GET / handler the first time this pane is ever opened with nothing configured
@@ -513,6 +515,7 @@ async function loadSettings() {
     renderCleanupIgnoredList('staging', []);
     renderCleanupIgnoredList('archives', []);
   }
+  await loadAccExcluded();
   await loadBackupRatioDismissInfo();
   await loadLogsInfo();
   await loadAppDataInfo();
@@ -700,6 +703,7 @@ async function saveSettings() {
       mergePostMergeAction: document.querySelector('input[name="settingsMergePostMergeAction"]:checked')?.value || 'disable',
       pgpatcherCfgDir: $g('settingsPgpatcherCfgDirInput').value,
       pgpatcherOutputBackupDir: $g('settingsPgpatcherOutputBackupDirInput').value,
+      pgliteDir: $g('settingsPgliteDirInput').value,
       saveCleanerSavesDir: $g('settingsSaveCleanerSavesDirInput').value,
       saveCleanerBackupRoot: $g('settingsSaveCleanerBackupRootInput').value,
       saveCleanerSavesDirFO4: $g('settingsSaveCleanerSavesDirFO4Input').value,
@@ -782,7 +786,7 @@ document.querySelectorAll('.settings-browse-btn').forEach((btn) => {
     const input = $g(btn.dataset.target);
     btn.disabled = true;
     try {
-      const result = await settingsApi('POST', '/api/settings/browse-folder', { initialDir: input.value || undefined });
+      const result = await settingsApi('POST', '/api/settings/browse-folder', { initialDir: input.value || btn.dataset.startDir || undefined });
       if (result.path) input.value = result.path;
     } catch (e) {
       if (!handleSettingsApiError(e)) $g('settingsSaveStatus').textContent = `Browse failed: ${e.message}`;
@@ -1522,5 +1526,70 @@ async function addCleanupIgnored(kind, inputId) {
     if (!handleSettingsApiError(e)) statusEl.textContent = `Failed: ${e.message}`;
   }
 }
+// ---------- Armor & Clothing Cleaner exclude list ----------
+// The mods marked Exclude on that tool's list (lib/armor-clothing-exclude-store.js), kept by Vortex mod id. Same
+// checkbox + Select all + Remove Selected/Remove All shape as Mod Scrub's lists just above; immediate, no Save.
+let accExcludedMods = [];
+
+function updateAccRemoveSelectedEnabled() {
+  $g('settingsAccExcludedRemoveSelectedBtn').disabled = !document.querySelector('#settingsAccExcludedList .acc-excluded-check:checked');
+}
+
+function renderAccExcluded(mods) {
+  accExcludedMods = mods;
+  const listEl = $g('settingsAccExcludedList');
+  listEl.innerHTML = '';
+  $g('settingsAccExcludedEmpty').classList.toggle('hidden', mods.length > 0);
+  $g('settingsAccExcludedCount').textContent = mods.length;
+  for (const mod of mods) {
+    const li = document.createElement('li');
+    const label = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.className = 'acc-excluded-check';
+    checkbox.dataset.id = mod.id;
+    label.appendChild(checkbox);
+    label.appendChild(document.createTextNode(' ' + mod.name));
+    li.appendChild(label);
+    listEl.appendChild(li);
+  }
+  $g('settingsAccExcludedSelectAllInput').checked = false;
+  updateAccRemoveSelectedEnabled();
+}
+
+async function loadAccExcluded() {
+  try {
+    const data = await settingsApi('GET', '/api/armor-clothing-cleaner/excluded');
+    renderAccExcluded(data.mods || []);
+  } catch {
+    renderAccExcluded([]);
+  }
+}
+
+async function removeAccExcluded(ids) {
+  if (ids.length === 0) return;
+  const statusEl = $g('settingsAccExcludedStatus');
+  try {
+    const { mods } = await settingsApi('POST', '/api/armor-clothing-cleaner/excluded/remove', { ids });
+    renderAccExcluded(mods);
+    statusEl.textContent = `Removed ${ids.length} mod${ids.length === 1 ? '' : 's'}. They'll show up again in the list.`;
+  } catch (e) {
+    if (!handleSettingsApiError(e)) statusEl.textContent = `Failed: ${e.message}`;
+  }
+}
+
+$g('settingsAccExcludedSelectAllInput').addEventListener('change', (ev) => {
+  document.querySelectorAll('#settingsAccExcludedList .acc-excluded-check').forEach((cb) => { cb.checked = ev.target.checked; });
+  updateAccRemoveSelectedEnabled();
+});
+$g('settingsAccExcludedList').addEventListener('change', (ev) => {
+  if (ev.target.classList.contains('acc-excluded-check')) updateAccRemoveSelectedEnabled();
+});
+$g('settingsAccExcludedRemoveSelectedBtn').addEventListener('click', () => {
+  removeAccExcluded([...document.querySelectorAll('#settingsAccExcludedList .acc-excluded-check:checked')].map((cb) => cb.dataset.id));
+});
+$g('settingsAccExcludedRemoveAllBtn').addEventListener('click', () => removeAccExcluded(accExcludedMods.map((m) => m.id)));
+window.loadAccExcluded = loadAccExcluded;
+
 $g('settingsCleanupAddStagingBtn').addEventListener('click', () => addCleanupIgnored('staging', 'settingsCleanupAddStagingInput'));
 $g('settingsCleanupAddArchiveBtn').addEventListener('click', () => addCleanupIgnored('archives', 'settingsCleanupAddArchiveInput'));

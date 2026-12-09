@@ -24,8 +24,11 @@ const { createSseSession } = require('./sse-session');
 const bridgeClient = require('../lib/vortex-bridge-client');
 const syncLib = require('../lib/vortex-sync/lib');
 const runReport = require('../lib/pgtools-run-report');
-const { getWritableLogsDir, isLoggingOn } = require('../lib/app-config');
-const { pickOpenFileAsync } = require('../lib/vortex-sync/win-dialog');
+const appConfig = require('../lib/app-config');
+const { getWritableLogsDir, isLoggingOn } = appConfig;
+const winDialog = require('../lib/vortex-sync/win-dialog');
+const { pickOpenFileAsync } = winDialog;
+const { pgliteStartDir, looksLikePgliteDir, writeKeepingBak } = require('../lib/pglite');
 
 // Resolved the same way lib/sevenzip.js resolves 7z.exe -- bundled copy first (build-release.ps1's
 // own "Bundle pgtools.exe" step stages it at tools/pgtools/pgtools.exe alongside its real runtime
@@ -223,6 +226,44 @@ function requireConfigured(config, res) {
         return null;
     }
     return { source: config.skyrimDataDir, cfgDir: config.pgpatcherCfgDir };
+}
+
+// ---------- PGLite mode ----------
+// The page sends `mode: 'pglite'` with /load and /save; without it everything behaves as PGPatcher mode. The PGLite
+// folder is read fresh on each request (the Save picker sets it mid-session, so it can't wait for a restart). It takes
+// the cfg folder's place: `pgtools --cfg-dir` reads modrules.json and settings.json from whatever folder it is given.
+const isPglite = (req) => !!(req.body && req.body.mode === 'pglite');
+
+// No settings.json (or no "params" in it) means PGLite has not saved its settings there yet. Nothing is patched by
+// this tool, so all three shader types are scanned and no mod with a real shader is left off the list.
+const PGLITE_UNSET_PATCHERS = ['truepbr', 'complexmaterial', 'parallax'];
+
+function requirePgliteConfigured(config, res) {
+    const dir = appConfig.loadConfig().pgliteDir;
+    if (!config.skyrimDataDir || !dir) {
+        res.status(400).json({
+            error: 'not-configured',
+            message: 'Set your Skyrim Data folder and PGLite folder under Settings first.',
+        });
+        return null;
+    }
+    return { source: config.skyrimDataDir, cfgDir: dir };
+}
+
+function requirePgliteSettings(cfg, res) {
+    const settingsPath = path.join(cfg.cfgDir, 'settings.json');
+    try {
+        const raw = fs.existsSync(settingsPath) ? JSON.parse(fs.readFileSync(settingsPath, 'utf8')) : null;
+        if (!raw || !raw.params) return { patchers: PGLITE_UNSET_PATCHERS, settingsPath };
+        return readPgpatcherSettings(cfg.cfgDir);
+    } catch (e) {
+        console.error(e.message);
+        res.status(400).json({
+            error: 'pglite-settings-invalid',
+            message: "PGLite's settings file couldn't be read — it may be corrupted. Open PGLite's menu in the game and apply your settings again to fix this.",
+        });
+        return null;
+    }
 }
 
 // The pgtools path is resolved on each call (see resolvePgtoolsExe above) -- in a real shipped release this is always the bundled copy, so this check tripping at
@@ -708,6 +749,8 @@ function createPgpatcherRouter(config) {
     let dyndolodPendingReenable = false;
     let outputModPendingReenableModId = null;
     async function finalizeDyndolodAndOutputMod(cfg, settings, dyndolodDisabledThisRequest, emitIfCurrent) {
+        // PGLite mode changed nothing in Vortex and has no build, so there is nothing to put back or offer.
+        if (cfg.pglite) return { dyndolodOfferEnable: false, dyndolodReenableFailed: false, outputModPendingReenable: false };
         let dyndolodReenableFailed = false;
         let dyndolodOfferEnable = false;
         if (dyndolodDisabledThisRequest || dyndolodPendingReenable) {
@@ -754,14 +797,26 @@ function createPgpatcherRouter(config) {
         res.json({ ok: true });
     });
 
+    // The PGPatcher / PGLite choice on the idle screen, remembered.
+    router.get('/mode', (req, res) => {
+        res.json({ mode: appConfig.loadConfig().pgpatcherMode === 'pglite' ? 'pglite' : 'pgpatcher' });
+    });
+    router.post('/mode', (req, res) => {
+        const mode = isPglite(req) ? 'pglite' : 'pgpatcher';
+        appConfig.saveConfig({ pgpatcherMode: mode });
+        res.json({ mode });
+    });
+
     router.post('/load', async (req, res) => {
         if (!requirePgtoolsInstalled(res)) return;
-        const cfg = requireConfigured(config, res);
+        const pglite = isPglite(req);
+        const cfg = pglite ? requirePgliteConfigured(config, res) : requireConfigured(config, res);
         if (!cfg) return;
+        cfg.pglite = pglite;
         // Fetched early now (was fetched further down) -- the new output-mod gate below needs
         // settings.outputDir to know which mod to resolve, and PGPatcher's own real GUI gates this
         // before any file reading at all, so this project's own gate check happens just as early.
-        const settings = requirePgpatcherSettings(cfg, res);
+        const settings = pglite ? requirePgliteSettings(cfg, res) : requirePgpatcherSettings(cfg, res);
         if (!settings) return;
         // Real, expected first-time state: a brand-new collection install has no modrules.json yet
         // at all. Real PGPatcher's own PGModManager::compareMods (pgpatcher-fork) falls through every
@@ -786,8 +841,9 @@ function createPgpatcherRouter(config) {
         // deploy) to disable synchronously right here, in this preflight block, the instant it's
         // confirmed -- not deferred alongside the output-mod gate, which genuinely does still need a
         // slow deploy and stays deferred to the async body below (with real SSE progress).
+        // Both gates below exist for the PGPatcher build and are undone when it ends, so PGLite mode skips them.
         let dyndolodDisabledThisRequest = false;
-        if (isDynDoLODActive(cfg.source)) {
+        if (!pglite && isDynDoLODActive(cfg.source)) {
             if (!(req.body && req.body.confirmDisableDyndolod)) {
                 return res.status(409).json({ error: 'dyndolod-active', message: DYNDOLOD_CONFIRM_MESSAGE, confirmDisableDyndolod: true });
             }
@@ -804,7 +860,7 @@ function createPgpatcherRouter(config) {
         // then its own disable+deploy runs inside the async body below with real SSE progress, same as
         // before. (Re-checked fresh here, AFTER the DynDoLOD preflight above -- if DynDoLOD's own
         // disable just ran, that's already reflected in live state by the time this runs.)
-        const outputModGate = await checkOutputModGate(cfg, settings);
+        const outputModGate = pglite ? null : await checkOutputModGate(cfg, settings);
         if (blockUntilOutputModConfirmed(outputModGate, req, res)) return;
 
         if (loadSession.isActive()) {
@@ -821,7 +877,7 @@ function createPgpatcherRouter(config) {
             if (dyndolodDisabledThisRequest) await reenableDyndolod(cfg, true, () => {});
             return res.status(400).json({
                 error: 'no-patchers-active',
-                message: `No shader patchers are enabled in PGPatcher's own settings (${settings.settingsPath}) -- nothing to check conflicts for.`,
+                message: `No shader patchers are enabled in ${pglite ? 'PGLite' : 'PGPatcher'}'s own settings (${settings.settingsPath}) -- nothing to check conflicts for.`,
             });
         }
 
@@ -959,7 +1015,7 @@ function createPgpatcherRouter(config) {
                     modrulesExisted,
                     done: true,
                     reenableFailedMessage: null,
-                    outputModPendingReenable: !!outputModPendingReenableModId,
+                    outputModPendingReenable: !pglite && !!outputModPendingReenableModId,
                 });
             }).catch(async (e) => {
                 currentLoadChild = null;
@@ -982,12 +1038,38 @@ function createPgpatcherRouter(config) {
     // is removed, reverting it to genuinely unranked/new. Every mod name in neither list is left
     // completely untouched -- this never has to be the full authoritative list, only what the
     // session actually touched.
+    // PGLite mode saves into the PGLite folder instead; with none chosen yet, the folder picker opens first and the
+    // pick is kept in Settings. Closing the picker writes nothing.
     router.post('/save', async (req, res) => {
-        const cfg = requireConfigured(config, res);
-        if (!cfg) return;
+        const pglite = isPglite(req);
+        let cfg = pglite ? null : requireConfigured(config, res);
+        if (!pglite && !cfg) return;
         const { order, unranked, enabled, allModNames } = req.body || {};
         if (!Array.isArray(order) || order.length === 0) {
             return res.status(400).json({ error: 'No ranked order was provided.' });
+        }
+        let pickedDir = null;
+        if (pglite) {
+            let dir = appConfig.loadConfig().pgliteDir;
+            if (!dir) {
+                try {
+                    dir = await winDialog.pickFolderAsync({
+                        title: 'The folder where PGLite reads its files',
+                        initialDir: pgliteStartDir(config.skyrimDataDir) || undefined,
+                    });
+                } catch (e) {
+                    return res.status(500).json({ error: `Folder picker failed: ${e.message}` });
+                }
+                if (!dir) return res.json({ cancelled: true });
+                pickedDir = dir;
+            }
+            // Checked before anything is written or remembered: another folder's modrules.json is not ours to replace.
+            // (A folder that is gone fails at the write, as before.)
+            if (fs.existsSync(dir) && !looksLikePgliteDir(dir)) {
+                return res.status(400).json({ error: "Not a PGLite folder — nothing saved. It's usually SKSE\\Plugins\\PGLite in your Skyrim Data folder." });
+            }
+            if (pickedDir) appConfig.saveConfig({ pgliteDir: pickedDir });
+            cfg = { cfgDir: dir };
         }
         const enabledMap = enabled && typeof enabled === 'object' ? enabled : {};
 
@@ -1015,7 +1097,7 @@ function createPgpatcherRouter(config) {
         // threw a ReferenceError on the response's own `backupPath` reference, surfacing as a raw
         // "Request failed (500)" even though the write itself had already succeeded.
         let backupPath = null;
-        if (modrulesExisted) {
+        if (modrulesExisted && !pglite) { // PGLite mode keeps the first modrules.json.bak (writeKeepingBak, below)
             backupPath = `${modrulesPath}.backup-${backupStamp()}`;
             try {
                 fs.copyFileSync(modrulesPath, backupPath);
@@ -1103,12 +1185,14 @@ function createPgpatcherRouter(config) {
         }
 
         try {
-            fs.writeFileSync(modrulesPath, JSON.stringify(modrules, null, 2));
+            const text = JSON.stringify(modrules, null, 2);
+            if (pglite) writeKeepingBak(modrulesPath, text);
+            else fs.writeFileSync(modrulesPath, text);
         } catch (e) {
-            return res.status(500).json({ error: `Couldn't write modrules.json: ${e.message}` });
+            return res.status(500).json({ error: `Couldn't write modrules.json: ${e.message}`, pickedDir });
         }
 
-        res.json({ backupPath, modCount: itemCount });
+        res.json(pglite ? { modCount: itemCount, pickedDir } : { backupPath, modCount: itemCount });
     });
 
     // ModruleSync import-back (design/mockup-pgpatcher-modrulesync-import.html, screen 2's "Import

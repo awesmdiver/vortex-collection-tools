@@ -190,7 +190,7 @@ function rgReportRender(report) {
   const completedList = $g('rgReportCompletedList');
   completedList.innerHTML = '';
   if (report.completed.length === 0) {
-    const rgName = window.themedToolName ? window.themedToolName('rules-generator', 'Rules Generator') : 'Rules Generator';
+    const rgName = window.themedToolName ? window.themedToolName('rules-generator', 'Align Collections') : 'Align Collections';
     completedList.appendChild(el('li', { class: 'muted' }, `Nothing resolved yet -- run ${rgName} and click Apply to Vortex first.`));
   } else {
     for (const c of report.completed) {

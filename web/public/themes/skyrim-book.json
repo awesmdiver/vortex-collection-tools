@@ -46,8 +46,8 @@
     {
       "toolId": "rules-generator",
       "banner": "theme-assets/skyrim/book/book-banner-the-scribe.png",
-      "lore": "When an ancient parchment crumbles, the Court Scribe does not rewrite history from memory&mdash;they meticulously copy each glyph and margin note onto fresh vellum with exact fidelity. Every hard-won truth and hard-fought boundary recorded in the old text is preserved without change. The ink may be fresh, but the wisdom guiding the words remains unbroken.",
-      "whatItDoes": "Matches mods between your old and new collections, then copies the conflict rules you already set up straight across &mdash; so you're never stuck resolving the exact same load-order conflict twice. Review every match before anything gets written to Vortex; nothing applies until you say so."
+      "lore": "The Archivist sets two chronicles side by side, carrying established decrees and margin notes from one volume to the other. Missing chapters and altered passages are noted separately; nothing is added to or torn from either binding.",
+      "whatItDoes": "Copies load-order rules from one collection to another and lists mods unique to either collection or at different versions. Review matches before applying; no mods are added or removed."
     },
     {
       "toolId": "report-stats",
@@ -70,8 +70,8 @@
     {
       "toolId": "report-rulesgen",
       "banner": "theme-assets/skyrim/book/book-banner-the-scribes-ledger.png",
-      "lore": "Before closing their satchel, the scholar always inspects their working notes to verify every passage transferred cleanly. Some passages map line-for-line without friction, while obscure phrases require a scholar's personal discernment before they are bound into the final tome. This ledger lays out that exact tally: the work completed, and the few verses still awaiting your mark.",
-      "whatItDoes": "See at a glance which mods already have their conflict rules copied over correctly, and which ones still need a decision or a second look in Vortex &mdash; all without re-running the matching process itself."
+      "lore": "The Archivist's Folio records the tally of a transfer: which decrees carried over intact, and which entries still await your hand.",
+      "whatItDoes": "Shows only which load-order rules copied over and which still need a decision."
     },
     {
       "toolId": "report-workshop",
@@ -128,6 +128,12 @@
       "whatItDoes": "Finds your own upgraded mods that were left behind when the main collection dropped the originals. It lists them, lets you uncheck any you want to keep, then backs up your collection and deletes the rest from Vortex when you press the button."
     },
     {
+      "toolId": "armor-clothing-cleaner",
+      "banner": "theme-assets/skyrim/book/book-banner-the-armory-ledger.png",
+      "lore": "Every hold guard and legionary knows that a garrison's strength is written in its ledgers long before a blade is drawn. A seasoned quartermaster lights no forge and discards no steel; instead, he lays out every breastplate, cloak, shield, and gilded trim beside the banner that claims it. By studying the full tally, a commander sees which outfits belong together and which ones simply weigh down the manifest. Mark your exclusions in ink, and the armory's true shape becomes clear.",
+      "whatItDoes": "Lists every armor, clothing, and shield mod grouped into families alongside their add-ons, showing which collections rely on each. You can exclude entries from the roster to narrow your view without uninstalling or deleting any files."
+    },
+    {
       "toolId": "cycle-helper",
       "banner": "theme-assets/skyrim/book/book-banner-the-webweaver.png",
       "lore": "Even the most intricate web spun in the depths of a Nordic ruin can be ruined by a single crossed strand pulling against itself. A Frostbite Spider does not tear down its entire canopy to fix a snag; it tracks the tension, finds the one knotted thread binding the rest, and deftly reweaves it. This tool brings that same precision to your load order&mdash;plucking the single conflicting rule from the tangle so the rest of your structure holds firm.",
@@ -155,7 +161,7 @@
       "toolId": "duplicate-version-cleanup",
       "banner": "theme-assets/skyrim/book/book-banner-arcane-concordance.png",
       "lore": "An archive left untended will spawn its own phantoms&mdash;superseded drafts, orphaned scrolls, and duplicate cantrips quietly gathering dust in the margins of your grimoires. True mastery of the Arcane Concordance lies in reading the lineage of every parchment with an archivist's eye, unmaking redundant transcriptions back into a single pristine folio. Extraneous clutter is swept from the study, while those rare, delicate variants still binding another enchantment remain safe upon the shelf.",
-      "whatItDoes": "Scans your install (or one chosen collection) for mods showing more than one version in Vortex, tells real orphaned clutter apart from anything still legitimately needed elsewhere, and cleans up what you check off &mdash; remove, redownload, reinstall, replay any FOMOD choices, and reassign it back to every collection it belongs to."
+      "whatItDoes": "Scans your mods (or a chosen collection) for extra versions in Vortex drop-downs. It ticks extra copies of your current version, lists older versions for you to pick, and notes if a collection still uses them. It removes only what you tick&mdash;along with its downloads&mdash;and never touches the mod you are currently using."
     },
     {
       "toolId": "save-cleaner",

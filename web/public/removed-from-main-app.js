@@ -69,7 +69,7 @@ function rfmText() {
 }
 function rfmRulesGeneratorName() {
   const t = rfmThemeTool('rules-generator');
-  return (t && t.name) || 'Rules Generator';
+  return (t && t.name) || 'Align Collections';
 }
 
 function rfmApplyText() {

@@ -40,6 +40,7 @@ const { createCycleHelperRouter } = require('./cycle-helper-routes');
 const { createUpdateCollectionV2Router } = require('./update-collection-v2-routes');
 const { createRemoveCollectionRouter } = require('./remove-collection-routes');
 const { createRemovedFromMainRouter } = require('./removed-from-main-routes');
+const { createArmorClothingCleanerRouter } = require('./armor-clothing-cleaner-routes');
 const { createPgpatcherRouter } = require('./pgpatcher-routes');
 const { createClearUpdateFlagsRouter } = require('./clear-update-flags-routes');
 const { createSaveCleanerRouter } = require('./save-cleaner-routes');
@@ -202,6 +203,7 @@ function main() {
     app.use('/api/update-collection-v2', createUpdateCollectionV2Router(config));
     app.use('/api/remove-collection', createRemoveCollectionRouter(config));
     app.use('/api/removed-from-main', createRemovedFromMainRouter(config));
+    app.use('/api/armor-clothing-cleaner', createArmorClothingCleanerRouter(config));
     app.use('/api/pgpatcher', createPgpatcherRouter(config));
     app.use('/api/clear-update-flags', createClearUpdateFlagsRouter(config));
     app.use('/api/save-cleaner', createSaveCleanerRouter(config));

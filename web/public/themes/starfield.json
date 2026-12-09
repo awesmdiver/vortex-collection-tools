@@ -74,12 +74,12 @@
       "cardDesc": "Preserve your custom setup across every update automatically."
     },
     "rules-generator": {
-      "name": "Quantum Entanglement",
+      "name": "Orbital Alignment",
       "emoji": "⚛️",
-      "function": "Rules Generator",
-      "heroTitle": "Quantum Entanglement",
-      "heroBody": "Instantly bridge legacy conflict rules to updated mod versions without spending hours matching them by hand.",
-      "cardDesc": "Auto-map your existing conflict rules onto updated mods instantly."
+      "function": "Align Collections",
+      "heroTitle": "Orbital Alignment",
+      "heroBody": "Align two collections to map your load-order rules across and surface any mod present in only one list or on a different version. Differences never block alignment—no mods are added or removed, and Vortex stays untouched until you press Apply.",
+      "cardDesc": "Align two collections, spot mod differences, and map rules across."
     },
     "merge": {
       "name": "Staryard Assembly Line",
@@ -165,6 +165,14 @@
       "empty": "Nothing to jettison. Your collection matches the main telemetry.",
       "noLinks": "{rg} hasn't logged the links for this pair yet. Run {rg} first."
     },
+    "armor-clothing-cleaner": {
+      "name": "The Suit Locker",
+      "emoji": "🛡️",
+      "function": "Armor & Clothing Cleaner",
+      "heroTitle": "The Suit Locker",
+      "heroBody": "Every armor, clothing, and shield mod you have, grouped with its add-ons and the collections they came from.",
+      "cardDesc": "Review your gear families and lighten the manifest."
+    },
     "report-stats": {
       "name": "Starborn Telemetry",
       "emoji": "📡",
@@ -190,12 +198,12 @@
       "cardDesc": "Inspect before-and-after of what was added, removed, or changed in an update."
     },
     "report-rulesgen": {
-      "name": "Quantum Link Status",
+      "name": "Orbital Alignment Status",
       "emoji": "🔗",
-      "function": "Rules Generator Report",
-      "heroTitle": "Quantum Link Status",
-      "heroBody": "Review at a glance which conflict rules successfully self-mapped and which still require your manual sign-off.",
-      "cardDesc": "See which rules linked cleanly and which need your review."
+      "function": "Alignment Report",
+      "heroTitle": "Orbital Alignment Status",
+      "heroBody": "Review which load-order rules mapped cleanly and which still need your sign-off in Vortex.",
+      "cardDesc": "Which rules mapped cleanly, and which need sign-off."
     },
     "report-workshop": {
       "name": "Relic Chronology",
@@ -259,8 +267,8 @@
       "emoji": "🛠️",
       "function": "Cleanup Duplicates",
       "heroTitle": "Staryard Blueprint Arbitration",
-      "heroBody": "Updating mods across multiple collections often strands legacy version entries inside your ship manifest dropdowns. Staryard Blueprint Arbitration isolates orphaned revisions from intentionally pinned variants, downloading and reinstalling a pristine survivor so your mod loadout matches your actual flight plan.",
-      "cardDesc": "Consolidates duplicate version records into a single clean reinstallation without breaking collection-specific variants."
+      "heroBody": "Updating mods across collections often leaves old versions stranded in your ship manifest drop-downs. Staryard Blueprint Arbitration flags any older versions still used by a collection and clears out the spare copies and old files you choose, without touching your active mods.",
+      "cardDesc": "Clears spare copies and older versions from your mod drop-downs without touching your active mods."
     },
     "save-cleaner": {
       "name": "Unity Sieve",

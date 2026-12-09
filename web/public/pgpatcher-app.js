@@ -62,6 +62,55 @@ let pgpLastClicked = null;   // { panel, name } -- shift-click anchor
 let pgpDragging = null;      // { names, fromPanel }
 let pgpDirty = false;
 
+// ---------- PGPatcher or PGLite ----------
+// 'pglite' sorts and saves only: no build, and the order goes to the PGLite folder. The choice is on the idle screen,
+// so it can't change under an open list.
+let pgpMode = 'pgpatcher';
+let pgpModeClicked = false;
+const pgpIsPglite = () => pgpMode === 'pglite';
+// Added to /load and /save only in PGLite mode, so PGPatcher mode sends exactly what it always has.
+const pgpModeBody = () => (pgpIsPglite() ? { mode: 'pglite' } : {});
+
+function pgpApplyMode() {
+  const lite = pgpIsPglite();
+  $g('pgpatcherModePgpatcherBtn').setAttribute('aria-pressed', String(!lite));
+  $g('pgpatcherModePgliteBtn').setAttribute('aria-pressed', String(lite));
+  for (const id of ['pgpatcherConsiderAllMeshesInput', 'pgpatcherRelaxWeightValidationInput']) {
+    $g(id).closest('label').classList.toggle('hidden', lite);
+  }
+  $g('pgpatcherBuildBtn').classList.toggle('hidden', lite);
+  $g('pgpatcherNotConfiguredFolder').textContent = lite ? 'PGLite folder' : 'PGPatcher cfg folder';
+}
+
+function pgpChooseMode(mode) {
+  pgpModeClicked = true;
+  pgpMode = mode;
+  pgpApplyMode();
+  pgpHideError();
+  $g('pgpatcherNotConfigured').classList.add('hidden');
+  // Not being able to remember the pick is no reason to stop: this session already uses it.
+  pgpatcherApi('POST', '/api/pgpatcher/mode', { mode }).catch(() => {});
+}
+
+async function pgpRestoreMode() {
+  try {
+    const saved = await pgpatcherApi('GET', '/api/pgpatcher/mode');
+    if (pgpModeClicked || saved.mode !== 'pglite') return;
+    pgpMode = 'pglite';
+    pgpApplyMode();
+  } catch (e) {
+    // PGPatcher, the default, stays selected.
+  }
+}
+
+// The footer's status line. A warning uses that same line, so nothing on the page moves.
+function pgpSetStatus(text, warning) {
+  const status = $g('pgpatcherDirtyStatus');
+  status.textContent = text;
+  status.title = warning || '';
+  status.className = warning ? 'pgp-status-warning' : '';
+}
+
 // Search-click scroll fix (queue: pgpatcher-search-click-autoscroll) -- pgpRenderList's own
 // scroll-to-first-match has to fire only when the search text ITSELF just changed, not on every
 // re-render (a plain row click re-renders too, via pgpRenderAll). Tracked per panel, since the two
@@ -197,7 +246,7 @@ function pgpPanelList(panel) { return panel === 'ranked' ? pgpRanked : pgpUnrank
 
 function pgpSetDirty() {
   pgpDirty = true;
-  $g('pgpatcherDirtyStatus').textContent = 'unsaved changes';
+  pgpSetStatus('unsaved changes');
 }
 
 // Error text from the server: line breaks kept (.pgp-message), `paths and file names` as code,
@@ -398,10 +447,10 @@ async function pgpatcherLoad() {
 
   let result;
   try {
-    result = await pgpTryWithGateConfirms('POST', '/api/pgpatcher/load', {});
+    result = await pgpTryWithGateConfirms('POST', '/api/pgpatcher/load', pgpModeBody());
   } catch (e) {
     if (e.body && e.body.error === 'not-configured') {
-      $g('pgpatcherIdle').classList.add('hidden');
+      if (!pgpIsPglite()) $g('pgpatcherIdle').classList.add('hidden');
       $g('pgpatcherNotConfigured').classList.remove('hidden');
     } else if (pgpIsBridgeUnavailable(e)) {
       // Vortex isn't running, so the DynDoLOD/output-mod gates never even ran -- say THAT, rather
@@ -611,8 +660,9 @@ function pgpHandleLoadEvent(frame) {
     $g('pgpatcherImportToast').classList.add('hidden'); // stale from a PRIOR session's import, if any
     pgpFinishLoading();
     $g('pgpatcherEditor').classList.remove('hidden');
+    $g('pgpatcherModeLabel').classList.toggle('hidden', !pgpIsPglite());
     $g('pgpatcherLoadedCount').textContent = String(data.mods.length);
-    $g('pgpatcherDirtyStatus').textContent = 'no changes yet';
+    pgpSetStatus('no changes yet');
     pgpRenderAll();
     // A successful load can still have a failed DynDoLOD / output-mod re-enable underneath it -- a
     // non-fatal warning shown alongside the editor (not a blocking error, the load itself genuinely
@@ -1469,6 +1519,8 @@ function pgpResetToIdle() {
   pgpDirty = false;
   pgpHideError();
   $g('pgpatcherImportToast').classList.add('hidden');
+  $g('pgpatcherNotConfigured').classList.add('hidden');
+  $g('pgpatcherModeLabel').classList.add('hidden');
   $g('pgpatcherEditor').classList.add('hidden');
   $g('pgpatcherBuilding').classList.add('hidden');
   $g('pgpatcherIdle').classList.remove('hidden');
@@ -1495,7 +1547,7 @@ function pgpRevertChanges() {
   pgpLastClicked = null;
   pgpClipboard = [];
   pgpDirty = false;
-  $g('pgpatcherDirtyStatus').textContent = 'no changes yet';
+  pgpSetStatus('no changes yet');
   pgpRenderAll();
 }
 
@@ -1519,14 +1571,28 @@ async function pgpatcherSaveOrder() {
       // but this editor doesn't show, straight from data this session already has -- no separate live
       // Vortex call needed on the backend.
       allModNames: [...pgpModsByName.keys()],
+      ...pgpModeBody(),
     });
+    if (result.cancelled) return false; // the folder picker was closed -- nothing written
+    pgpRememberPickedFolder(result.pickedDir);
     pgpDirty = false;
-    $g('pgpatcherDirtyStatus').textContent = `saved — backed up to ${result.backupPath}`;
+    pgpSetStatus(pgpIsPglite() ? 'saved' : `saved — backed up to ${result.backupPath}`);
     return true;
   } catch (e) {
-    pgpShowError(e);
+    if (pgpIsPglite()) {
+      pgpRememberPickedFolder(e.body && e.body.pickedDir);
+      pgpSetStatus("⚠️ Couldn't save to your PGLite folder. Check it in Settings.", (e.body && e.body.error) || e.message);
+    } else {
+      pgpShowError(e);
+    }
     return false;
   }
+}
+
+// Settings loads once per page, so a folder picked from here has to reach its field, or the next Settings save would
+// blank it again.
+function pgpRememberPickedFolder(dir) {
+  if (dir) $g('settingsPgliteDirInput').value = dir;
 }
 
 // ---------- Save & Import via ModruleSync (design/mockup-pgpatcher-modrulesync-import.html) ----------
@@ -1555,7 +1621,12 @@ $g('pgpatcherSaveChoiceImportBtn').addEventListener('click', async () => {
   btn.disabled = true;
   const saved = await pgpatcherSaveOrder();
   btn.disabled = false;
-  if (!saved) return; // pgpatcherSaveOrder already called pgpShowError -- stay on the choice modal
+  if (!saved) {
+    // pgpatcherSaveOrder already said why (PGPatcher mode stays on the choice modal, as before). PGLite's warning
+    // is on the footer line behind it, so the modal closes to show it.
+    if (pgpIsPglite()) pgpHideSaveChoiceModal();
+    return;
+  }
   // Save & Import... saves the real modrules.json AND downloads the ModruleSync-ready file in one
   // step (director's own call, 2026-09-06) -- this modal already explains ModruleSync and walks the
   // user through the merge, so this is where generating that file belongs now, not a separate
@@ -1593,7 +1664,7 @@ function pgpApplyImportedModrules(modrules, filename) {
   pgpRanked = derived.ranked;
   pgpUnranked = derived.unranked;
   pgpDirty = true;
-  $g('pgpatcherDirtyStatus').textContent = 'unsaved changes (imported, not yet saved)';
+  pgpSetStatus('unsaved changes (imported, not yet saved)');
   pgpRenderAll();
 
   const box = $g('pgpatcherImportToast');
@@ -1685,6 +1756,9 @@ $g('pgpatcherBuildingExportCsvBtn').addEventListener('click', () => {
 
 // ---------- Idle screen ----------
 $g('pgpatcherLoadBtn').addEventListener('click', pgpatcherLoad);
+$g('pgpatcherModePgpatcherBtn').addEventListener('click', () => pgpChooseMode('pgpatcher'));
+$g('pgpatcherModePgliteBtn').addEventListener('click', () => pgpChooseMode('pglite'));
+pgpRestoreMode();
 $g('pgpatcherCancelLoadBtn').addEventListener('click', pgpatcherCancelLoad);
 $g('pgpatcherGoToSettings').addEventListener('click', (e) => {
   e.preventDefault();

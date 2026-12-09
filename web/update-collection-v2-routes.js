@@ -208,6 +208,47 @@ function createUpdateCollectionV2Router(config) {
     // Only ever handed back to the page; the apply itself never reads it.
     const applyViewOf = (body) => (body && body.view && Array.isArray(body.view.rows) ? body.view : null);
 
+    // "Review and clean up" runs inside the apply's own stream, so a reloaded page follows it too, and the stream ends
+    // with the apply's result as the clean-up corrected it. lastApply keeps what "Try again" needs.
+    const lastApply = new Map(); // collectionModId -> { result, view, optional }
+    async function reviewAndCleanUp(session, collectionModId, result, emit) {
+        if (!runner.runCleanUp) return null;
+        let skip;
+        const skippedNow = new Promise((resolve) => { skip = resolve; });
+        let skipped = false;
+        session.skipCleanUp = () => { skipped = true; skip(); };
+        const run = runner.runCleanUp({ collectionModId, result, staging, downloads, onProgress: emit, skipped: () => skipped })
+            .catch((e) => {
+                console.error(`[update-collection-v2] review and clean up failed: ${e.stack || e.message}`);
+                return { checks: [], checked: [], told: [], skipped: false, wrong: [{ name: 'Review and clean up', code: 'unconfirmed', text: null }] };
+            });
+        // Skip answers at once; the run itself writes nothing more and records what is left.
+        return Promise.race([run, skippedNow.then(() => ({ checks: [], checked: [], told: [], wrong: [], skipped: true }))]);
+    }
+    async function finishApply(session, collectionModId, result, emit, optional) {
+        lastApply.set(collectionModId, { result, view: session.view, optional });
+        const cleanUp = await reviewAndCleanUp(session, collectionModId, result, emit);
+        emit({ type: 'done', result: cleanUp ? { ...result, cleanUp } : result, done: true, ...(optional ? { optional: true } : {}) });
+    }
+
+    router.post('/clean-up/skip', (req, res) => {
+        const session = applySession.get();
+        if (applySession.isActive() && session.skipCleanUp) session.skipCleanUp();
+        res.json({ ok: true });
+    });
+
+    router.post('/clean-up/retry', (req, res) => {
+        const { collectionModId } = req.body || {};
+        const last = lastApply.get(collectionModId);
+        if (!last) return res.status(409).json({ error: 'retry-data-expired', message: "This update session expired. Use Continue Update." });
+        if (applySession.isActive()) return res.status(409).json({ error: 'apply-in-progress', message: 'An update is already running.' });
+        const mySession = applySession.start({ id: `clean-up-${Date.now()}` });
+        Object.assign(mySession, { collectionModId, view: last.view });
+        res.status(202).json({});
+        const emit = (event) => { if (applySession.get() === mySession) applySession.emit(event); };
+        return watchingVortex(emit, () => finishApply(mySession, collectionModId, last.result, emit, last.optional));
+    });
+
     router.get('/apply/active', (req, res) => {
         const session = applySession.get();
         if (!applySession.isActive() || !session.view) return res.json({ active: false });
@@ -305,16 +346,16 @@ function createUpdateCollectionV2Router(config) {
             return;
         }
 
-        runner.runApply({
+        return runner.runApply({
             prepared, collectionModId, staging, downloads, syncBackupRoot, keepRemovedModIds,
             ignoreDependencyBreaks, deleteArchives, onProgress: emitIfCurrent,
-        }).then((result) => {
+        }).then(async (result) => {
             // Keeps the collections-overview cache from showing the OLD revision after a real Apply --
             // see patchCollectionCacheRevision's own header comment for why this patches just the one
             // entry instead of triggering a full refreshCollectionsCache. Not called from the catch
             // branch below -- a failed/partial apply shouldn't claim a new revision landed.
             runner.patchCollectionCacheRevision(collectionModId, result.newRevisionNumber);
-            emitIfCurrent({ type: 'done', result, done: true });
+            await finishApply(mySession, collectionModId, result, emitIfCurrent, false);
         }).catch((e) => {
             // BACKUP_FAILED is the one runner-thrown error code that can still happen here (every
             // OTHER real write below it just reports its own per-mod ok:false/error rather than
@@ -394,13 +435,13 @@ function createUpdateCollectionV2Router(config) {
             return;
         }
 
-        runner.runApply({
+        return runner.runApply({
             prepared, collectionModId, staging, downloads, syncBackupRoot,
             keepRemovedModIds: [], ignoreDependencyBreaks: true, deleteArchives: false,
             onProgress: emitIfCurrent,
-        }).then((result) => {
+        }).then(async (result) => {
             runner.patchCollectionCacheRevision(collectionModId, result.newRevisionNumber);
-            emitIfCurrent({ type: 'done', result, done: true, optional: true });
+            await finishApply(mySession, collectionModId, result, emitIfCurrent, true);
         }).catch((e) => {
             emitIfCurrent({
                 type: 'error', message: e.message, done: true, error: true, optional: true,

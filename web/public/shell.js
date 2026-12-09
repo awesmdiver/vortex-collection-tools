@@ -5,7 +5,7 @@
 // index.html; this only toggles which one is visible. app.js and sync-app.js each own their own
 // internal view-state exactly as before -- this file knows nothing about either.
 
-const TOOL_AREAS = ['home', 'rebuild', 'sync', 'settings', 'reports', 'rules-generator', 'utilities', 'merge', 'book', 'update-collection-v2', 'remove-collection', 'removed-from-main', 'pgpatcher', 'save-cleaner'];
+const TOOL_AREAS = ['home', 'rebuild', 'sync', 'settings', 'reports', 'rules-generator', 'utilities', 'merge', 'book', 'update-collection-v2', 'remove-collection', 'removed-from-main', 'armor-clothing-cleaner', 'pgpatcher', 'save-cleaner'];
 let currentArea = null;
 
 // "What page am I on" was genuinely hard to tell across several of this app's pages -- confirmed
@@ -294,7 +294,7 @@ fetch('/api/settings')
 // "reports"/"utilities" are section GROUPS, not a real stable tool id (no themes/*.json entry for
 // them), so they stay a plain literal here even under a themed brand -- see DESIGN.md, group-level
 // naming is a known gap, not yet part of the schema.
-const AREA_LABELS = { home: 'Home', rebuild: 'Rebuild Collection', sync: 'Update Collection (Classic)', settings: 'Settings', reports: 'Reports', 'rules-generator': 'Rules Generator', utilities: 'Utilities', merge: 'Merge Plugins', book: 'Get Started', 'update-collection-v2': 'Update Collection', 'remove-collection': 'Safe Collection Removal', 'removed-from-main': 'Removed From Main', 'save-cleaner': 'Save Cleaner' };
+const AREA_LABELS = { home: 'Home', rebuild: 'Rebuild Collection', sync: 'Update Collection (Classic)', settings: 'Settings', reports: 'Reports', 'rules-generator': 'Align Collections', utilities: 'Utilities', merge: 'Merge Plugins', book: 'Get Started', 'update-collection-v2': 'Update Collection', 'remove-collection': 'Safe Collection Removal', 'removed-from-main': 'Removed From Main', 'armor-clothing-cleaner': 'Armor & Clothing Cleaner', 'save-cleaner': 'Save Cleaner' };
 
 function showToolArea(id) {
   currentArea = id;
@@ -475,6 +475,8 @@ async function navigateToArea(id, subTab) {
   if (id === 'remove-collection' && previousArea !== 'remove-collection' && window.rcResetOnEntry) window.rcResetOnEntry();
   // Removed From Main starts clean on each arrival from a different area, and reloads its two pickers.
   if (id === 'removed-from-main' && previousArea !== 'removed-from-main' && window.rfmResetOnEntry) window.rfmResetOnEntry();
+  // Armor & Clothing Cleaner reads the mods again on each arrival from a different area.
+  if (id === 'armor-clothing-cleaner' && previousArea !== 'armor-clothing-cleaner' && window.accResetOnEntry) window.accResetOnEntry();
   // Save Cleaner's own reset to Step 1 (2026-08-27, merge-entry-reset) -- replaces the old line-339
   // scLoadSaves-only call, now with full step state reset included. Fires only when arriving from a
   // DIFFERENT area.
@@ -570,7 +572,7 @@ function setStarVisual(star, on) {
 // put. Reused for both directions (into Pinned, back into a section) since a section's own order is
 // already just a sub-sequence of this same list.
 const HOME_CANONICAL_ORDER = [
-  'merge', 'rebuild', 'sync', 'rules-generator', 'removecollection', 'removedfrommain',
+  'merge', 'rebuild', 'sync', 'rules-generator', 'removecollection', 'removedfrommain', 'armorclothingcleaner',
   'missingmasters', 'scrub', 'archivefinder', 'fileretriever', 'missingfiles', 'cyclehelper', 'clearflags', 'duplicateversions', 'addmodstocollections', 'pgpatcher',
   'stats', 'workthrough', 'updatecompare', 'rulesgen', 'workshopreport', 'mergehistory', 'modexceptions',
 ];
@@ -726,6 +728,8 @@ if (reportsSubTab) {
     if (jumpArea === 'remove-collection') window.rcLoadCollections?.();
     // Same reasoning -- a direct "?area=removed-from-main" link/refresh needs its pickers loaded too.
     if (jumpArea === 'removed-from-main') window.rfmLoadPickers?.();
+    // Same reasoning -- a direct "?area=armor-clothing-cleaner" link/refresh starts its read too.
+    if (jumpArea === 'armor-clothing-cleaner') window.accResetOnEntry?.();
     // Same reasoning as the cases above -- a direct "?area=save-cleaner" link/refresh needs this too.
     if (jumpArea === 'save-cleaner') window.scLoadSaves?.();
     // ?area=book&chapter=<toolId> jumps straight to one chapter instead of the table of contents --

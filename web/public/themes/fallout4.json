@@ -74,12 +74,12 @@
       "cardDesc": "Update your collection without losing yourself — your Ignored and Disabled choices come back out intact."
     },
     "rules-generator": {
-      "name": "Relay Tower Network",
+      "name": "Signal Alignment Array",
       "emoji": "📡",
-      "function": "Rules Generator",
-      "heroTitle": "Relay Tower Network",
-      "heroBody": "Pre-war relay towers didn't care that the original operator moved on, retired, or got replaced — the network just kept re-establishing the link, automatically finding whoever was on the other end now and routing the signal there instead. Your load-order rules work the same way once a collection updates: the mod you pointed a rule at still exists, it's just wearing a new name and version now. This tool doesn't ask you to re-learn the whole network from scratch — it just re-finds the connection and relinks it.",
-      "cardDesc": "Re-establishes your load-order rules on the updated collection, so you never resolve the same conflicts twice."
+      "function": "Align Collections",
+      "heroTitle": "Signal Alignment Array",
+      "heroBody": "Link matching mods between two collections to route your load-order rules across and flag any mod present in only one list or running a different version. No mods are added or removed, and nothing writes to Vortex until you press Apply.",
+      "cardDesc": "Route load-order rules to another collection and flag mod differences."
     },
     "update-collection-v2": {
       "name": "Memory Den",
@@ -117,6 +117,14 @@
       "empty": "No redundant assets found. Your collection aligns with the main.",
       "noLinks": "{rg} has not saved the connection links for this pair yet. Run {rg} first."
     },
+    "armor-clothing-cleaner": {
+      "name": "Vault-Tec Wardrobe Audit",
+      "emoji": "🛡️",
+      "function": "Armor & Clothing Cleaner",
+      "heroTitle": "Vault-Tec Wardrobe Audit",
+      "heroBody": "Every armor, clothing, and shield mod you have, grouped with its add-ons and the collections they came from.",
+      "cardDesc": "Catalog your jumpsuits, armor sets, and accessories."
+    },
     "report-stats": {
       "name": "Overseer Performance Log",
       "emoji": "📊",
@@ -142,12 +150,12 @@
       "cardDesc": "Reads both cycles side by side — what an update added, kept, and removed."
     },
     "report-rulesgen": {
-      "name": "Relay Synchronization Status",
+      "name": "Signal Alignment Status",
       "emoji": "📋",
-      "function": "Rules Generator Report",
-      "heroTitle": "Relay Synchronization Status",
-      "heroBody": "Checking a relay network never meant powering the whole thing down and bringing it back up — you read the status board, see which links handshook cleanly, and go look at the few that didn't. Your copied-over conflict rules work the same way: most of them land perfectly, a handful need you to make the call yourself. This shows you which is which, without re-running the matching all over again.",
-      "cardDesc": "See which rules linked up cleanly, and which still need your call."
+      "function": "Alignment Report",
+      "heroTitle": "Signal Alignment Status",
+      "heroBody": "Check which load-order rules linked up cleanly and which still need your call in Vortex.",
+      "cardDesc": "Which rules linked cleanly, and which need your call."
     },
     "report-workshop": {
       "name": "Terminal Revision Timestamp",
@@ -259,8 +267,8 @@
       "emoji": "💾",
       "function": "Cleanup Duplicates",
       "heroTitle": "RobCo Revision Arbitration",
-      "heroBody": "Mod updates frequently leave retired version records cluttering your Pip-Boy dropdowns long after you've moved on to newer files. This utility identifies orphaned builds versus versions actively required by other collections, then executes a fresh download and reinstall to leave you with one working copy.",
-      "cardDesc": "Arbitrates duplicate mod version entries down to a single clean reinstallation while keeping active variants intact."
+      "heroBody": "Mod updates often leave retired versions cluttering your Pip-Boy drop-downs long after you have moved on. RobCo Revision Arbitration flags versions still used by your collections and clears out the spare copies and old files you pick, leaving your active mods untouched.",
+      "cardDesc": "Clears spare copies and retired mod versions from your drop-downs while leaving your active mods untouched."
     },
     "save-cleaner": {
       "name": "RobCo Holotape Defrag",

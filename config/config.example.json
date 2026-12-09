@@ -35,6 +35,8 @@
   "missingMastersRecognizeEslifier": true,
   "pgpatcherCfgDir": null,
   "pgpatcherOutputBackupDir": null,
+  "pgpatcherMode": "pgpatcher",
+  "pgliteDir": null,
   "saveCleanerSavesDir": null,
   "saveCleanerBackupRoot": null,
   "saveCleanerSavesDirFO4": null,

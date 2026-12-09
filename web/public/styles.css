@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #0d0f14;
   --surface: #161922;
   --surface-2: #1d212c;
@@ -70,6 +71,7 @@
    color, so this is purely additive -- no existing rule needs to change. */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
+    color-scheme: light;
     --bg: #f5f6f8;
     --surface: #ffffff;
     --surface-2: #eef0f4;
@@ -99,6 +101,7 @@
   }
 }
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: #f5f6f8;
   --surface: #ffffff;
   --surface-2: #eef0f4;
@@ -588,6 +591,44 @@ code { font-family: "SF Mono", Consolas, "Cascadia Code", monospace; font-size: 
 
 .btn--back { margin-bottom: 10px; }
 
+/* No button or drop-down may fall back to the browser's own white or grey look (DESIGN.md, "Buttons and drop-downs").
+   These defaults sit inside :where(), so they weigh nothing and any class rule wins over them. */
+:where(button, input[type="button"], input[type="submit"], input[type="reset"]) {
+  background-color: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+}
+:where(button:not([class]), input[type="button"], input[type="submit"], input[type="reset"]) {
+  font-family: inherit;
+  font-size: 13px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+:where(select) {
+  font-family: inherit;
+  font-size: 13px;
+  padding: 5px 8px;
+  background-color: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+:where(select:hover:not(:disabled), button:not([class]):hover:not(:disabled)) { border-color: var(--accent); }
+:where(select:disabled, button:not([class]):disabled) { opacity: 0.55; cursor: not-allowed; }
+/* The open list. */
+:where(option, optgroup) { background-color: var(--surface); color: var(--text); }
+::file-selector-button {
+  font-family: inherit;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 5px 12px;
+  cursor: pointer;
+}
+
 /* Buttons */
 .btn {
   font-family: inherit;
@@ -608,6 +649,23 @@ code { font-family: "SF Mono", Consolas, "Cascadia Code", monospace; font-size: 
   flex-shrink: 0;
 }
 .btn:active { transform: translateY(1px); }
+/* .btn with no colour of its own (alone, with only a size, or .btn--secondary): the quiet secondary button. Without
+   this it showed the browser's own white button. */
+:where(button).btn:where(:not(.btn--primary, .btn--ghost, .btn--danger, .btn--done, .btn--nav)) {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--border);
+}
+:where(button).btn:where(:not(.btn--primary, .btn--ghost, .btn--danger, .btn--done, .btn--nav):hover:not(:disabled)) {
+  background: var(--surface-2);
+  border-color: var(--accent);
+}
+:where(button).btn:where(:not(.btn--primary, .btn--ghost, .btn--danger, .btn--done, .btn--nav):disabled) {
+  color: var(--neutral);
+  background: transparent;
+  border-color: var(--border);
+  cursor: not-allowed;
+}
 .btn--primary {
   background: var(--accent);
   color: #0b1220;
@@ -2028,6 +2086,10 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
    margin-top already fixed for Update Collection's stepper -- this is the same fix as a small,
    reusable modifier for any OTHER bare stepper that doesn't need a shared button row. */
 .merge-stepper--spaced { margin-top: var(--stack-gap); }
+/* Rules Generator's "Links saved for this pair" line, between the pickers and the step chips. The
+   row's own bottom margin replaces the stepper's top margin while the row is showing. */
+#rgLinksRow { display: flex; align-items: center; gap: 10px; margin: 12px 0 16px; }
+#rgLinksRow:not(.hidden) ~ #rgStepper { margin-top: 0; }
 
 .merge-navrow { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; }
 /* Rules Generator's own Report step (#rgResults) can list dozens of expandable mod rows above this
@@ -2525,6 +2587,8 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
    __name/__detail in a column so the shared-tag badge can sit as a proper flex:none sibling at the
    row's end, matching .name-row's own label+badge split. */
 .ucv2-op-row--shared { border-color: rgba(245, 185, 66, .35); }
+/* Every collection that lists the mod ignores it: the ignored tone, not the amber one. */
+.ucv2-op-row--ignored { border-color: var(--neutral); }
 /* Single line (2026-08-26, director's own call): name left, muted version/author detail
    right-justified on the SAME line -- same tightened-row treatment Save Cleaner's own save-picker
    rows already use, instead of the old two-line stack. */
@@ -2700,6 +2764,14 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
 .pgp-link-btn:disabled:hover { text-decoration: none; }
 /* PGPatcher error and result text from the server: its own line breaks, and long paths that wrap. */
 .pgp-message { white-space: pre-line; overflow-wrap: anywhere; }
+/* Cleanup Duplicates: a headed list per kind, and the "a collection uses this version" information icon (DESIGN.md). */
+.dvc-list__title { margin: 22px 0 2px; font-size: 16px; }
+.dvc-list__sub { margin: 0 0 8px; color: var(--text-muted); font-size: 13.5px; }
+.dvc-info { color: var(--accent); vertical-align: -2px; margin-left: 4px; }
+.dvc-legend { margin: 8px 0 0; color: var(--text-muted); font-size: 13px; }
+.dvc-legend .dvc-info { margin: 0 6px 0 0; }
+.dvc-empty { margin: 22px 0; }
+#dvcResultRows .apply-row__step, #dvcCleanRowsContainer .apply-row__step { margin-left: 20px; }
 .pgp-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 18px 0 12px; }
 /* Split-per-panel toolbar (each .pgp-panel now owns its own copy, between its header and body)
    trims the margin to fit inside a card instead of spanning the full width above both panels --
@@ -2782,6 +2854,15 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
 .pgp-idle__credits a { color: var(--text-muted); text-decoration: underline; }
 .pgp-idle__credits a:hover { color: var(--text); }
 .pgp-footer__status strong { color: var(--text); }
+.pgp-footer__status .pgp-status-warning { color: var(--warning); font-weight: 600; }
+/* PGPatcher / PGLite choice above Start, and the quiet "PGLite" next to the editor's title. */
+.pgp-choices { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }
+.pgp-choice { flex: 1 1 240px; max-width: 340px; display: flex; flex-direction: column; gap: 4px; text-align: left; padding: 14px 16px; border-radius: 10px; border: 1px solid var(--border); background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.pgp-choice span { font-size: 12.5px; color: var(--text-muted); line-height: 1.5; }
+.pgp-choice:hover { border-color: var(--text-muted); }
+.pgp-choice[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.pgp-title-row { align-items: baseline; }
+.pgp-mode-label { font-size: 13px; color: var(--text-muted); margin-bottom: 8px; }
 
 /* Restore chooser + confirm summary (Missing Masters, 2026-08-23). Deliberately small: the row is a
    plain label so the whole thing is clickable, and the summary is a definition list because that is
@@ -2797,3 +2878,84 @@ h2.settings-section-title.badge { display: inline-flex; font-size: 16px; }
 /* Settings > Logs: each checkbox's hint and the days list sit under its label, not under the box. */
 .field-group p.log-indent { margin-left: 26px; }
 #settingsLogKeepDaysInput { flex: none; margin-left: 6px; padding: 5px 10px; }
+
+/* Armor & Clothing Cleaner (design/mockup-armor-and-clothing.html, Version 5). Built from the existing pieces: the
+   .settings-group card, .badge--clickable filter badges, the .path-row browse/expand card and .plan-table. Only the
+   layout inside them is new: the filter rows, the list bar, the family header and the four fixed columns. */
+.acc-card { padding: 14px 18px; }
+.acc-slots { padding: 10px 18px; }
+.acc-filter-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.acc-filter-row + .acc-filter-row { margin-top: 10px; }
+.acc-flab { font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.06em; margin-right: 2px; }
+.acc-flab--gap { margin-left: 14px; }
+.acc-badges { display: contents; }
+.acc-filter-row .badge { padding: 3px 12px; }
+.acc-search-row { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 12px; }
+.acc-search { flex: 1; min-width: 220px; }
+.acc-sort { flex: none; width: auto; }
+.acc-link { font-size: 13.5px; cursor: pointer; }
+.acc-listbar { display: flex; align-items: center; gap: 14px; font-size: 13.5px; margin: 18px 0 6px; }
+.acc-listbar .acc-sp { flex: 1; }
+.acc-family { flex-direction: column; align-items: stretch; gap: 0; margin: 8px 0; padding: 10px 14px; }
+.acc-fam-head { display: flex; align-items: center; gap: 10px; cursor: pointer; min-width: 0; }
+.acc-caret { color: var(--text-muted); width: 12px; font-size: 11px; flex: none; }
+.acc-warn { cursor: help; flex: none; }
+.acc-fam-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acc-fam-meta { font-size: 13px; white-space: nowrap; }
+.acc-table-wrap { margin: 10px 0 2px; }
+.acc-table { table-layout: fixed; }
+.acc-table col.acc-col-adds { width: 17%; }
+.acc-table col.acc-col-coll { width: 22%; }
+.acc-table col.acc-col-acts { width: 290px; }
+.acc-excluded { font-size: 13.5px; margin: 0 0 6px; }
+.acc-table td { color: var(--text-muted); font-size: 13.5px; }
+.acc-table td.acc-name { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acc-table tr.acc-addon td.acc-name { color: var(--text-muted); }
+.acc-acts { display: flex; gap: 6px; justify-content: flex-end; }
+.acc-empty { color: var(--text-muted); text-align: center; padding: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+
+/* Rules Generator: match the FOMOD options after Apply. The warning line reserves its height (a warning never moves the page). */
+.rg-fomod-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.rg-fomod-list li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--border); }
+.rg-fomod-list__name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-fomod-list__why { color: var(--text-muted, var(--neutral)); white-space: nowrap; }
+.rg-fomod-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; }
+.rg-fomod-note { margin-right: auto; font-size: 13px; }
+.rg-fomod-warn { min-height: 1.5em; margin-bottom: 12px; color: var(--warning); font-size: 13.5px; }
+.rg-fomod-warn:empty::before { content: '\00a0'; }
+/* Check FOMODs' list of compared mods: six rows (35px each), then it scrolls inside its own box. */
+.mod-summary-list.rg-fomod-checked { max-height: 212px; overflow-y: auto; margin: 0; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius); color: var(--text-muted); }
+.mod-summary-list.rg-fomod-checked li { display: block; flex: none; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Rules Generator: the two collections' mod lists side by side (DESIGN.md, "Two-list comparison") */
+.rg-diff { display: flex; flex-direction: column; gap: 12px; margin: 0 0 4px; }
+.rg-diff.hidden { display: none; }
+.rg-diff__head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.rg-diff__head strong { white-space: nowrap; }
+.rg-diff__counts { font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-diff__refresh { margin-left: auto; min-width: 118px; flex: none; }
+/* Reserved line for a failed Refresh, so it never pushes anything down. */
+.rg-diff__warn { height: 20px; margin: -10px 0 -8px; font-size: 13px; color: var(--warning); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-diff__cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.rg-diff__box { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; min-width: 0; }
+.rg-diff__box--empty { background: transparent; border-style: dashed; }
+.rg-diff__box h3 { margin: 0; padding: 10px 14px; font-size: 13px; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border); }
+.rg-diff__box--empty h3 { border-bottom: 0; }
+.rg-diff__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-diff__dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--warning); }
+.rg-diff__dot--ok { background: var(--success); }
+.rg-diff__n { margin-left: auto; font-size: 11px; font-weight: 700; padding: 1px 9px; border-radius: 999px; background: var(--surface-2); color: var(--text-muted); }
+.rg-diff__hint { font-size: 12px; color: var(--text-muted); padding: 8px 14px 2px; }
+.rg-diff__list { list-style: none; margin: 4px 0 8px; padding: 0 14px; max-height: 135px; overflow: auto; }
+.rg-diff__list li { display: flex; font-size: 12.5px; line-height: 20px; padding: 3px 0; border-top: 1px solid var(--border); }
+.rg-diff__list li:first-child { border-top: 0; }
+.rg-diff__list span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rg-diff__list small { margin-left: auto; padding-left: 12px; flex: none; font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.rg-diff__list--versions { max-height: 162px; }
+.rg-diff__list--versions li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 170px) minmax(0, 170px); gap: 10px; }
+.rg-diff__list--versions span:nth-child(n+2) { text-align: center; font-variant-numeric: tabular-nums; }
+.rg-diff__list--versions li.rg-diff__hd { position: sticky; top: 0; background: var(--surface); color: var(--text-muted); font-size: 11.5px; }
+@media (max-width: 700px) {
+  .rg-diff__cols { grid-template-columns: minmax(0, 1fr); }
+  .rg-diff__list--versions li { grid-template-columns: minmax(0, 1fr) 80px 80px; }
+}

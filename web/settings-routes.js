@@ -16,6 +16,7 @@ const bridgeClient = require('../lib/vortex-bridge-client');
 const { createBridgeUpdate } = require('./bridge-update-routes');
 const { version: TOOL_VERSION } = require('../package.json');
 const syncLib = require('../lib/vortex-sync/lib');
+const { pgliteStartDir } = require('../lib/pglite');
 const saveScan = require('../lib/save-cleaner-scan');
 const appDataManager = require('../lib/app-data-manager');
 const collectionRunner = require('../lib/collection-runner');
@@ -141,6 +142,8 @@ function createSettingsRouter({ bridgeUpdate = createBridgeUpdate(), appLogProbl
         // Read-only, never saved: the folder used when none is chosen, and why there is no log this session (if so).
         cfg.defaultLogsDir = appConfig.DEFAULT_LOGS_DIR;
         cfg.appLogProblem = appLogProblem;
+        // Read-only: where the PGLite folder's Browse opens while the field is blank. Never filled into the field.
+        cfg.pgliteStartDir = pgliteStartDir(cfg.skyrimDataDir);
         res.json(cfg);
     });
 
@@ -152,6 +155,8 @@ function createSettingsRouter({ bridgeUpdate = createBridgeUpdate(), appLogProbl
         for (const key of PATH_FIELDS) {
             if (key in body) patch[key] = (body[key] || '').trim() || null;
         }
+        // A path, but read fresh per request (web/pgpatcher-routes.js), so not in PATH_FIELDS: no restart.
+        if ('pgliteDir' in body) patch.pgliteDir = (body.pgliteDir || '').trim() || null;
         // One field does double duty: null = unlimited (back up every run, keep forever); 0 = off
         // (don't back up at all); 1-3 = back up every run, prune down to the N most recent after.
         if ('maxBackupsToKeep' in body) {

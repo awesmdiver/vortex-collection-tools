@@ -72,12 +72,12 @@
       "cardDesc": "Keep your Ignored and Disabled mods exactly as you set them after an update."
     },
     "rules-generator": {
-      "name": "Rules Generator",
+      "name": "Align Collections",
       "emoji": "🔗",
-      "function": "Rules Generator",
-      "heroTitle": "Skip Re-Resolving Conflicts You Already Fixed",
-      "heroBody": "Updated to a new collection? Chances are you already spent time getting load-order rules just right in the old one. This tool matches mods between both collections and copies those rules straight across, so you're not stuck resolving the exact same conflicts twice. Review every match below before applying anything to Vortex.",
-      "cardDesc": "Copy the conflict rules you already fixed from an old collection to its update."
+      "function": "Align Collections",
+      "heroTitle": "Align Two Collections",
+      "heroBody": "Carry your load-order rules into a second collection and see every mod that is only in one, or on a different version. Nothing changes in Vortex until you press Apply.",
+      "cardDesc": "Carry your load-order rules to another collection and see what differs."
     },
     "update-collection-v2": {
       "name": "Update Collection",
@@ -115,6 +115,14 @@
       "empty": "Nothing to delete. Your new collection matches main.",
       "noLinks": "{rg} has not saved the matches for this pair. Open {rg}, press Save the links for this pair, then come back."
     },
+    "armor-clothing-cleaner": {
+      "name": "Armor & Clothing Cleaner",
+      "emoji": "🛡️",
+      "function": "Armor & Clothing Cleaner",
+      "heroTitle": "Armor & Clothing Cleaner",
+      "heroBody": "Every armor, clothing, and shield mod you have, grouped with its add-ons and the collections they came from.",
+      "cardDesc": "Browse every armor, clothing, and shield mod with its add-ons so you can trim your load order."
+    },
     "report-stats": {
       "name": "Stats",
       "emoji": "📊",
@@ -140,10 +148,10 @@
       "cardDesc": "See a clear before-and-after of what an update added, kept, and removed."
     },
     "report-rulesgen": {
-      "name": "Rules Generator Report",
+      "name": "Alignment Report",
       "emoji": "📋",
-      "function": "Rules Generator Report",
-      "heroTitle": "Check Your Rules Generator Progress",
+      "function": "Alignment Report",
+      "heroTitle": "Check Your Alignment Progress",
       "heroBody": "See at a glance which mods already have their conflict rules copied over correctly, and which ones still need a decision or a second look in Vortex&mdash;all without re-running the matching process itself.",
       "cardDesc": "Check which mods have their rules copied, and which still need a decision."
     },
@@ -217,8 +225,8 @@
       "emoji": "♻️",
       "function": "Cleanup Duplicates",
       "heroTitle": "Cleanup Duplicates",
-      "heroBody": "Vortex often leaves behind duplicate mod versions in your dropdowns &mdash; some you meant to keep, others just leftover clutter. This tool sorts the keepers from the duplicates, removes the clutter, and cleanly reinstalls your chosen versions back into their collections with your saved installer choices.",
-      "cardDesc": "Clear duplicate mod versions from Vortex and cleanly reinstall the keepers back into your collections."
+      "heroBody": "Vortex can leave extra copies and older versions in a mod's version drop-down. This tool finds that clutter and removes what you choose, without touching the mod you are using.",
+      "cardDesc": "Remove extra copies and older mod versions from Vortex without touching the mods you use."
     },
     "add-mods-to-collections": {
       "name": "Bulk Collection Editor",

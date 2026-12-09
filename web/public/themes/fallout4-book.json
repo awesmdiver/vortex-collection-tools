@@ -34,8 +34,8 @@
     {
       "toolId": "rules-generator",
       "banner": "theme-assets/fallout4/book/book-banner-fallout4-relay-tower-network.png",
-      "lore": "Pre-war relay towers out in the Commonwealth didn't care that the original operator packed up, got turned to ash, or joined the Gunners — the automation just kept re-establishing the broadcast, automatically finding whoever was on the other end now and routing the signal there instead. Your load-order rules work the same way once a collection updates: the mod you pointed a rule at still exists, it's just wearing a new name and version now. This tool doesn't ask you to re-learn the whole network from scratch — it just re-finds the connection and relinks it.",
-      "whatItDoes": "Updated to a new collection? Chances are you already spent time getting load-order rules just right in the old one. This tool matches mods between both collections and copies those rules straight across, so you're not stuck resolving the exact same conflicts twice. Review every match below before applying anything to Vortex."
+      "lore": "A Signal Alignment Array locks onto two Commonwealth broadcasts, tuning one to match the other's frequencies. Stations broadcasting on only one band or out of spec are logged separately, leaving the towers untouched.",
+      "whatItDoes": "Copies load-order rules from one collection to another and lists mods unique to either collection or at different versions. Review matches before applying; no mods are added or removed."
     },
     {
       "toolId": "merge",
@@ -104,6 +104,12 @@
       "whatItDoes": "Finds your own upgraded mods that are no longer needed because the main collection dropped the originals. It gives you a checklist to uncheck anything you want to keep, then backs up your collection and deletes only what you left checked when you confirm."
     },
     {
+      "toolId": "armor-clothing-cleaner",
+      "banner": "theme-assets/fallout4/book/book-banner-fallout4-vault-tec-wardrobe-audit.png",
+      "lore": "Vault-Tec Regulation demands that every dweller's locker be accounted for, down to the last patched jumpsuit and scavenged shoulder guard. Out in the Commonwealth, gear piles up fast&mdash;combat armor plates, ballistic weaves, goggles, and aftermarket patches all tangled in the same trunk. This terminal doesn't scrap a thread or empty your workbench; it simply sorts the chaos into proper dossiers and flags which collections depend on them. Cross off what doesn't belong on your inspection sheet and keep the inventory tidy.",
+      "whatItDoes": "Groups your armor, clothing, and shield mods into families with their add-ons and shows which collections use each entry. You can leave specific items out of the list to focus your review, with nothing removed or deleted from your setup."
+    },
+    {
       "toolId": "report-stats",
       "banner": "theme-assets/fallout4/book/book-banner-fallout4-report-stats.png",
       "lore": "A functional terminal in the overseer's private office doesn't make you walk the whole floor to check if the water purifiers are failing — it aggregates the run data and throws up a red flag the second a bottleneck starts choking the output. Sifting through raw system dumps from past rebuilding runs one by one is a waste of precious pre-war battery life. This log tracks every historical cycle in one place, instantly highlighting which mods are dragging down the processing speed and demanding immediate maintenance. It keeps the whole settlement running at peak efficiency without requiring a manual sweep of every terminal in the sector.",
@@ -124,8 +130,8 @@
     {
       "toolId": "report-rulesgen",
       "banner": "theme-assets/fallout4/book/book-banner-fallout4-report-rulesgen.png",
-      "lore": "When a network of relay towers goes live across the Commonwealth, an engineer needs to look at the master board to see which transmission repeaters are broadcasting the correct frequencies and which ones are still throwing static. Wandering out to every individual antenna just to verify the conflict rules were properly paired is a massive waste of fusion cores. This status report gives the Overseer an instant read on which mod conflicts have already been synchronized by the generator and which ones still demand a manual override. It cuts out the redundant legwork and tells you right away where the signal is dropping.",
-      "whatItDoes": "See at a glance which mods already have their conflict rules copied over correctly, and which ones still need a decision or a second look in Vortex&mdash;all without re-running the matching process itself."
+      "lore": "Signal Alignment Status reads the master board, separating frequencies that locked cleanly from static channels still waiting on manual tuning.",
+      "whatItDoes": "Shows only which load-order rules copied over and which still need a decision."
     },
     {
       "toolId": "report-workshop",
@@ -155,7 +161,7 @@
       "toolId": "duplicate-version-cleanup",
       "banner": "theme-assets/fallout4/book/book-banner-fallout4-robco-revision-arbitration.png",
       "lore": "Decades of routine terminal cycles inevitably choke a mainframe with superseded holotape revisions, redundant patch files, and duplicate subroutines drifting through memory banks. RobCo Revision Arbitration inspects the data bus with strict industrial precision, separating rotting digital debris from legacy files still wired into secondary terminals. Redundant clutter is completely purged and re-indexed to factory-fresh master tapes, leaving your system cache lean without severing a single active protocol.",
-      "whatItDoes": "Scans your install (or one chosen collection) for mods showing more than one version in Vortex, tells real orphaned clutter apart from anything still legitimately needed elsewhere, and cleans up what you check off &mdash; remove, redownload, reinstall, replay any FOMOD choices, and reassign it back to every collection it belongs to."
+      "whatItDoes": "Scans your mods (or a chosen collection) for extra versions in Vortex drop-downs. It ticks extra copies of your current version, lists older versions for you to pick, and notes if a collection still uses them. It removes only what you tick&mdash;along with its downloads&mdash;and never touches the mod you are currently using."
     },
     {
       "toolId": "save-cleaner",

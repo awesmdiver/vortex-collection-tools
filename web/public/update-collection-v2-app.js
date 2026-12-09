@@ -165,13 +165,16 @@ function ucv2Steps() {
   if (hasRemoved) steps.push('Remove');
   steps.push('Review', 'Apply');
   if (hasOptional) steps.push('Optional Installs');
+  steps.push(UCV2_CLEAN_UP_STEP);
   return steps;
 }
-function ucv2RenderStepper(activeIdx) {
+// stillToCome: a step before the active one that has not happened yet (the optional mods are offered after Deploy).
+function ucv2RenderStepper(activeIdx, stillToCome = -1) {
   const steps = ucv2Steps();
   $ucv2('ucv2Stepper').innerHTML = steps.map((label, i) => {
-    const cls = i < activeIdx ? 'done' : i === activeIdx ? 'active' : '';
-    const num = i < activeIdx ? '✓' : String(i + 1);
+    const done = i < activeIdx && i !== stillToCome;
+    const cls = done ? 'done' : i === activeIdx ? 'active' : '';
+    const num = done ? '✓' : String(i + 1);
     return `<div class="merge-step ${cls}"><b>${num}</b>${label}</div>`;
   }).join('');
 }
@@ -184,7 +187,9 @@ ucv2RenderStepper(0);
 
 // ---- Screen navigation -- same "one visible section at a time" shape as the mockup's own goScreen,
 // just against this app's real element ids. ----
-const UCV2_SCREEN_IDS = ['ucv2Screen1', 'ucv2ScreenRemoved', 'ucv2Screen2', 'ucv2ScreenApplyProgress', 'ucv2ScreenOptionalInstalls', 'ucv2ScreenApplyResult'];
+const UCV2_SCREEN_IDS = ['ucv2Screen1', 'ucv2ScreenRemoved', 'ucv2Screen2', 'ucv2ScreenApplyProgress', 'ucv2ScreenOptionalInstalls', 'ucv2ScreenCleanUp', 'ucv2ScreenApplyResult'];
+// True while the result screen shows an apply that was reviewed and cleaned up: every step it has been through is done.
+let ucv2ResultCleanedUp = false;
 // Index depends on whether Remove/Optional Installs are real steps this review (see ucv2Steps above).
 // Apply Progress and Apply Result stay pinned to the "Apply" step's own index while showing the MAIN
 // apply pass (2026-08-23, live feedback: "we don't have a Complete pill, it still says 3, Apply" --
@@ -211,6 +216,8 @@ function ucv2ScreenStep(id) {
   if (id === 'ucv2ScreenRemoved') return 1;
   if (id === 'ucv2Screen2') return hasRemoved ? 2 : 1;
   if (id === 'ucv2ScreenOptionalInstalls') return steps.indexOf('Optional Installs');
+  if (id === 'ucv2ScreenCleanUp') return steps.indexOf(UCV2_CLEAN_UP_STEP);
+  if (id === 'ucv2ScreenApplyResult' && ucv2ResultCleanedUp) return steps.length;
   if (id === 'ucv2ScreenApplyProgress' || id === 'ucv2ScreenApplyResult') {
     return ucv2OptionalFlowActive ? steps.indexOf('Optional Installs') : steps.indexOf('Apply');
   }
@@ -219,7 +226,8 @@ function ucv2ScreenStep(id) {
 function ucv2GoScreen(id) {
   if (id !== 'ucv2ScreenApplyResult') ucv2StopBeforeDeployCard(); // the light External Changes check runs only while that screen shows
   UCV2_SCREEN_IDS.forEach((s) => $ucv2(s).classList.toggle('hidden', s !== id));
-  ucv2RenderStepper(ucv2ScreenStep(id));
+  const after = id === 'ucv2ScreenCleanUp' || (id === 'ucv2ScreenApplyResult' && ucv2ResultCleanedUp);
+  ucv2RenderStepper(ucv2ScreenStep(id), after && !ucv2OptionalFlowActive ? ucv2Steps().indexOf('Optional Installs') : -1);
   // Refresh only makes sense on the "Pick a collection" step -- shares the stepper's own row
   // (#ucv2RefreshRow), so it toggles here alongside the screens rather than living inside any one
   // screen's own markup.
@@ -630,7 +638,7 @@ $ucv2('ucv2CheckUpdatesBtn').addEventListener('click', ucv2CheckForUpdates);
 const UCV2_NOT_INSTALLED_REMOVE_TIP = "This mod isn't installed. Only its leftover entry in the collection gets cleared.";
 const UCV2_FINISH_DETAILS_HELP = 'These mods already have the new files. Vortex just never saved their new details. This saves them. Nothing is downloaded or installed again.';
 const UCV2_LINK_DOWNLOADS_HELP = 'Vortex lists these mods twice: once for the mod and once for its newer download. This points each mod at its newer download and removes the old download it replaces. Nothing is downloaded or installed again.';
-const UCV2_DUPLICATES_HELP = 'Vortex has two copies of each of these. Nothing is removed here. Use Duplicate Version Cleanup to remove one.';
+const UCV2_DUPLICATES_HELP = 'Vortex has two copies of each of these. Nothing is removed here. Use Cleanup Duplicates to remove one.';
 
 // Long lists show their first 3 items and open to the rest. Open/closed is kept per group here, so a
 // re-draw of the review (it refreshes while it runs) does not snap an open list shut.
@@ -748,6 +756,9 @@ const UCV2_INCOMPLETE_WARNING = "Couldn't check every mod. Vortex didn't answer.
 const UCV2_OLD_DOWNLOADS_HELP = 'Vortex lists these old downloads again as Never Installed. This deletes each one\'s file and its entry. Nothing else is touched.';
 const UCV2_PICKS_ONLY_HELP = 'These mods already have the new file. If you installed them again after the collection changed its install options, they already have the new options. This tells Vortex so, without installing anything again.';
 const UCV2_CLEAR_ARROW_HELP = 'Vortex still thinks these mods have an update waiting, though they have the file the collection asks for. This tells Vortex they are up to date.';
+// Saved records and the clean-up match these entries by name, so only the shown name differs.
+const UCV2_ITEM_SHOWN_NAMES = { 'Collection membership rules': 'Collection rules', "The collection's own record": 'Collection record' };
+const ucv2ShownName = (name) => UCV2_ITEM_SHOWN_NAMES[name] || name;
 const UCV2_REASON_TEXT = {
   unconfirmed: "Vortex didn't confirm this one.",
   'old-in-use': 'Another mod still uses its old download.',
@@ -769,7 +780,7 @@ function ucv2RenderContinueGroups(r) {
     older: [...(r.olderInstalled || [])],
     leftAlone: [...(r.leftAlone || [])],
     arrowStatus: '',
-    fileErrors: new Map(), // downloadId -> "Couldn't delete <file>: it is in use."
+    fileErrors: new Map(), // downloadId -> "Couldn't delete <file>: in use."
     oldStatus: '',
     dupes: r.duplicateCopies || [],
     incomplete: r.checksIncomplete || [],
@@ -826,7 +837,7 @@ function ucv2DrawContinueGroups() {
   }
   if (st.unfinished.length > 0) {
     html += `<div class="ucv2-continue-group"><h3>Still open (${st.unfinished.length})</h3><p class="muted">${escHtmlUcv2(UCV2_STILL_OPEN_HELP)}</p>`
-      + ucv2LimitedListHtml('unfinished', st.unfinished.map((o) => `<li>${escHtmlUcv2(o.name)}${o.error ? ` <span class="muted">— ${escHtmlUcv2(ucv2PlainLine(o.error))}</span>` : ''}</li>`))
+      + ucv2LimitedListHtml('unfinished', st.unfinished.map((o) => `<li>${escHtmlUcv2(ucv2ShownName(o.name))}${o.error ? ` <span class="muted">— ${escHtmlUcv2(ucv2PlainLine(o.error))}</span>` : ''}</li>`))
       + '<button class="btn btn--primary btn--small" id="ucv2CheckWholeBtn">Check the whole collection</button></div>';
   }
   if (st.picksOnly.length > 0) {
@@ -1359,6 +1370,9 @@ function ucv2CancelReview() {
   ucv2ResetRuleCheck();
   ucv2CurrentReview = null;
   ucv2OptionalFlowActive = false;
+  ucv2CleanUpFrame = null;
+  ucv2CleanUpOutcome = null;
+  ucv2ResultCleanedUp = false;
   ucv2IgnoredDependencyBreakKeys = new Set();
   ucv2ClearScanResults();
   ucv2UpdateReviewLockUI();
@@ -1610,16 +1624,24 @@ function ucv2RenderRemovedScreen(reseed = true) {
   // Shared mods sorted to the top (2026-08-26) -- they're the ones defaulting to checked/kept and
   // needing a real look, so they shouldn't be buried in an alphabetical/arbitrary middle of a long
   // list. Stable sort (shared first, original relative order preserved within each group).
+  // The "Required by:" words: each collection that ignores the mod is marked; when every one does, the line starts "(Ignored)".
+  const requiredByText = (m) => {
+    const used = m.usedBy || [];
+    const ign = new Set(m.ignoredBy || []);
+    if (!used.length) return '';
+    if (ign.size >= used.length) return `(Ignored) Required by: ${used.join(', ')}`;
+    return `Required by: ${used.map((n) => (ign.has(n) ? `(Ignored) ${n}` : n)).join(', ')}`;
+  };
   const sortedRemoved = [...r.removed].sort((a, b) => (b.shared ? 1 : 0) - (a.shared ? 1 : 0));
 
   $ucv2('ucv2RemovedList').innerHTML = sortedRemoved.map((m) => {
     const modId = ucv2RemovedModId(m);
     return `
-    <div class="ucv2-op-row ucv2-op-row--remove${m.shared ? ' ucv2-op-row--shared' : ''}">
+    <div class="ucv2-op-row ucv2-op-row--remove${m.shared ? ' ucv2-op-row--shared' : ((m.usedBy || []).length ? ' ucv2-op-row--ignored' : '')}">
       <label class="ucv2-op-row__main" style="cursor:pointer">
         <input type="checkbox" data-ucv2-remkeep-modid="${escHtmlUcv2(modId)}" ${ucv2KeepRemovedModIds.has(modId) ? 'checked' : ''}>
         <div class="ucv2-op-row__name">${escHtmlUcv2(m.name)}</div>
-        <div class="ucv2-op-row__detail">${m.shared ? `Required by: ${escHtmlUcv2(m.usedBy.join(', '))}${m.version || m.author ? ' &middot; ' : ''}` : ''}${m.version ? escHtmlUcv2(m.version) : ''}${m.version && m.author ? ' · ' : ''}${m.author ? `by ${escHtmlUcv2(m.author)}` : ''}</div>
+        <div class="ucv2-op-row__detail">${(m.usedBy || []).length ? `${escHtmlUcv2(requiredByText(m))}${m.version || m.author ? ' &middot; ' : ''}` : ''}${m.version ? escHtmlUcv2(m.version) : ''}${m.version && m.author ? ' · ' : ''}${m.author ? `by ${escHtmlUcv2(m.author)}` : ''}</div>
       </label>
     </div>`;
   }).join('');
@@ -2782,6 +2804,11 @@ function ucv2HandleApplyEvent(frame) {
   // Waiting on Vortex is not a step: it shows under the step that is running, and only these frames change it.
   if (frame.type === 'bridge-retry') {
     ucv2ShowVortexRetry(frame);
+    ucv2CleanUpRetryFrame(frame);
+    return;
+  }
+  if (frame.type === 'clean-up') {
+    ucv2ShowCleanUp(frame);
     return;
   }
   if (frame.type === 'phase') {
@@ -2819,7 +2846,7 @@ function ucv2HandleApplyEvent(frame) {
     // from the main /apply route's own (which never sets it, so this is falsy there). Both land on
     // the same rich ucv2RenderApplyResult, just with the optional-mods decision block suppressed the
     // second time -- that choice is already made.
-    ucv2RenderApplyResultChecked(frame.result, !!frame.optional);
+    ucv2ShowApplyOutcome(frame.result, !!frame.optional);
   } else if (frame.type === 'error') {
     ucv2FinishApplyStream();
     // The dependency-break/FOMOD-choice/bridge-unavailable gates now run AFTER the stream starts for
@@ -3546,6 +3573,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   if (review && result && result.collectionName) review.collectionName = result.collectionName;
   $ucv2('ucv2ApplyResultTitle').textContent = review ? `${review.collectionName} — ${ucv2RevisionLabel()}` : 'Update applied';
   ucv2SetScreenHeadThumb('ucv2ApplyResultThumb', review?.pictureUrl);
+  ucv2ResultCleanedUp = !!result.cleanUp;
   ucv2GoScreen('ucv2ScreenApplyResult');
   ucv2ShowBeforeDeployCard(result);
   // Reset the success banner + deploy-result box back to their fresh-apply defaults -- a prior
@@ -3687,7 +3715,7 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
     summaryNotes.push(onlyPendingDependencyWarnings ? UCV2_CONTINUE_UPDATE_AUTO_NOTE : UCV2_CONTINUE_UPDATE_NOTE);
     const open = Array.isArray(result.unfinished) ? result.unfinished : [];
     if (result.collectionJsonUpdated && result.newRevisionNumber != null && open.length > 0) {
-      const names = open.slice(0, 8).map((u) => escHtmlUcv2(u.name)).join(', ') + (open.length > 8 ? `, and ${open.length - 8} more` : '');
+      const names = open.slice(0, 8).map((u) => escHtmlUcv2(ucv2ShownName(u.name))).join(', ') + (open.length > 8 ? `, and ${open.length - 8} more` : '');
       summaryNotes.unshift(`The collection is now at revision ${escHtmlUcv2(result.newRevisionNumber)}. ${open.length} ${open.length === 1 ? 'thing' : 'things'} still ${open.length === 1 ? 'needs' : 'need'} attention: ${names}.`);
     }
     continueUpdateButton = true;
@@ -3774,6 +3802,25 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
         + `<div class="callout__body">${escHtmlUcv2(ucv2RuleTidyCounts(rt.summary, 'did'))}${ucv2RuleTidyWhichHtml(rt.summary)}${ucv2RuleKeptHtml(rt.summary)}</div></div>`);
     }
   }
+  // Opposite rules removed while writing the collection's own rules (Vortex's own install does the same).
+  const oppositeRemoved = (result.modRulesResult && result.modRulesResult.oppositeRemoved) || [];
+  const oppositeDone = oppositeRemoved.filter((o) => o.ok);
+  if (oppositeDone.length > 0) {
+    parts.push('<div class="callout callout--info" style="margin-top:14px">'
+      + '<div class="callout__title">ℹ️ Opposite rules removed</div>'
+      + `<ul style="margin:0;padding-left:20px">${oppositeDone.map((o) => `<li>${escHtmlUcv2(o.text)}</li>`).join('')}</ul>`
+      + '</div>');
+  }
+  oppositeRemoved.filter((o) => !o.ok).forEach((o) => {
+    parts.push(`<p style="color:var(--warning);margin-top:14px">⚠️ Couldn't remove opposite rule "${escHtmlUcv2(o.holderName)} ${escHtmlUcv2(o.ruleType)} ${escHtmlUcv2(o.pointsAtName)}", so the new rule wasn't added.</p>`);
+  });
+  // What "Review and clean up" only tells about: never changed, never blocking.
+  const told = (result.cleanUp && result.cleanUp.told) || [];
+  if (told.length > 0) {
+    parts.push('<div class="ucv2-continue-group" style="margin-top:14px"><ul>'
+      + told.map((t) => `<li>${escHtmlUcv2(t.name)} <span class="muted">— ${escHtmlUcv2(ucv2CleanUpReason(t, UCV2_REASON_TEXT))}</span></li>`).join('')
+      + '</ul></div>');
+  }
   parts.push(ucv2RuleCheckRowHtml());
   if (extractionNotes.length > 0) {
     parts.push('<div class="callout callout--info" style="margin-top:14px">'
@@ -3815,6 +3862,89 @@ function ucv2RenderApplyResult(result, isOptionalPass) {
   if (ucv2CycleBlockedMessage) ucv2ShowDeployResult('error', ucv2CycleBlockedMessage, true);
   window.scrollTo(0, 0);
 }
+
+// ---- "Review and clean up" (design/mockup-update-collection-review-and-clean-up.html) ----
+// The server runs it inside the apply's own stream; the stream's last frame carries the result and what it found.
+let ucv2CleanUpFrame = null; // the last progress frame, while it runs
+let ucv2CleanUpOutcome = null; // { result, optional } while something is still wrong
+function ucv2CleanUpHead() {
+  const review = ucv2CurrentReview;
+  $ucv2('ucv2CleanUpTitle').textContent = review ? `${review.collectionName} — ${ucv2RevisionLabel()}` : UCV2_CLEAN_UP_STEP;
+  ucv2SetScreenHeadThumb('ucv2CleanUpThumb', review?.pictureUrl);
+}
+function ucv2DrawCleanUp() {
+  const frame = ucv2CleanUpFrame;
+  if (!frame) return;
+  $ucv2('ucv2CleanUpPhase').textContent = ucv2CleanUpPhaseText(frame);
+  $ucv2('ucv2CleanUpBar').style.width = `${frame.checks.length ? Math.round((frame.checked.length / frame.checks.length) * 100) : 0}%`;
+  $ucv2('ucv2CleanUpChecks').innerHTML = ucv2CleanUpChecksHtml(frame);
+  $ucv2('ucv2CleanUpSkipBtn').style.visibility = frame.waiting ? 'visible' : 'hidden';
+}
+function ucv2ShowCleanUp(frame) {
+  const first = !ucv2CleanUpFrame;
+  ucv2CleanUpFrame = frame;
+  if (first) {
+    ucv2CleanUpHead();
+    $ucv2('ucv2CleanUpWorking').classList.remove('hidden');
+    $ucv2('ucv2CleanUpWrong').classList.add('hidden');
+    $ucv2('ucv2CleanUpSkipBtn').disabled = false;
+    ucv2GoScreen('ucv2ScreenCleanUp');
+  }
+  ucv2DrawCleanUp();
+}
+// A request Vortex has not answered, from inside one of the steps.
+function ucv2CleanUpRetryFrame(frame) {
+  if (!ucv2CleanUpFrame) return;
+  ucv2CleanUpFrame = { ...ucv2CleanUpFrame, waiting: frame.state === 'waiting' || frame.state === 'asking' };
+  ucv2DrawCleanUp();
+}
+function ucv2ShowApplyOutcome(result, isOptionalPass) {
+  ucv2CleanUpFrame = null;
+  const cleanUp = result && result.cleanUp;
+  if (cleanUp && !cleanUp.skipped && cleanUp.wrong.length > 0) {
+    ucv2CleanUpOutcome = { result, optional: isOptionalPass };
+    ucv2ShowCleanUpWrong();
+    return;
+  }
+  ucv2CleanUpOutcome = null;
+  ucv2RenderApplyResultChecked(cleanUp && cleanUp.skipped ? ucv2WithoutCleanUpLeftovers(result) : result, isOptionalPass);
+}
+function ucv2ShowCleanUpWrong() {
+  const { wrong } = ucv2CleanUpOutcome.result.cleanUp;
+  ucv2CleanUpHead();
+  $ucv2('ucv2CleanUpHeadline').textContent = ucv2CleanUpHeadline(wrong);
+  $ucv2('ucv2CleanUpList').innerHTML = ucv2LimitedListHtml('cleanUp', wrong.map((w) => `<li>${escHtmlUcv2(ucv2ShownName(w.name))} <span class="muted">— ${escHtmlUcv2(ucv2CleanUpReason(w, UCV2_REASON_TEXT, (text) => themedCycleMessage(text, 'cycle-detected', 'cycle-detected')))}</span></li>`));
+  ucv2WireLimitedLists($ucv2('ucv2CleanUpList'));
+  $ucv2('ucv2CleanUpWorking').classList.add('hidden');
+  $ucv2('ucv2CleanUpWrong').classList.remove('hidden');
+  $ucv2('ucv2CleanUpRetryBtn').disabled = false;
+  ucv2GoScreen('ucv2ScreenCleanUp');
+}
+$ucv2('ucv2CleanUpSkipBtn').addEventListener('click', async () => {
+  $ucv2('ucv2CleanUpSkipBtn').disabled = true;
+  try { await ucv2Api('POST', '/api/update-collection-v2/clean-up/skip'); } catch { $ucv2('ucv2CleanUpSkipBtn').disabled = false; }
+});
+$ucv2('ucv2CleanUpContinueBtn').addEventListener('click', () => {
+  const outcome = ucv2CleanUpOutcome;
+  if (!outcome) return;
+  ucv2CleanUpOutcome = null;
+  ucv2RenderApplyResultChecked(ucv2WithoutCleanUpLeftovers(outcome.result), outcome.optional);
+});
+$ucv2('ucv2CleanUpRetryBtn').addEventListener('click', async () => {
+  $ucv2('ucv2CleanUpRetryBtn').disabled = true;
+  try {
+    await ucv2Api('POST', '/api/update-collection-v2/clean-up/retry', { collectionModId: ucv2ActiveReviewModId });
+  } catch (e) {
+    $ucv2('ucv2CleanUpRetryBtn').disabled = false;
+    ucv2ShowCriticalError(e.message);
+    return;
+  }
+  ucv2HideCriticalError();
+  if (ucv2ApplyEventSource) ucv2ApplyEventSource.close();
+  const es = new EventSource('/api/update-collection-v2/apply/events');
+  ucv2ApplyEventSource = es;
+  es.onmessage = (msg) => ucv2HandleApplyEvent(JSON.parse(msg.data));
+});
 
 // ---- Optional Mods Gate / Optional Installs (2026-08-28, director's own build-out, matching real
 // Vortex's own "Collection installation complete" dialog -- design/vortex-update-collection-v2-

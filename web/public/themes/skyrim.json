@@ -78,12 +78,12 @@
       "cardDesc": "Shields your Ignored and Disabled choices so an update can't wipe out your setup."
     },
     "rules-generator": {
-      "name": "The Scribe",
+      "name": "The Archivist",
       "emoji": "✒️",
-      "function": "Rules Generator",
-      "heroTitle": "The Scribe",
-      "heroBody": "A Scribe copies a text faithfully, word for word, so nothing is lost in the retelling. Updated to a new collection? Chances are you already spent time getting load-order rules just right in the old one&mdash;this tool matches mods between both collections and transcribes those rules straight across, so you're never stuck resolving the exact same conflicts twice. Review every match below before it's committed to Vortex's own record.",
-      "cardDesc": "Transcribes your proven load-order rules into the updated collection, so you never resolve the same conflicts twice."
+      "function": "Align Collections",
+      "heroTitle": "The Archivist",
+      "heroBody": "Lay two collections side by side to carry your load-order rules into the second and note every mod present in only one list or on a different version. No mods are added or removed, and Vortex stays untouched until you press Apply.",
+      "cardDesc": "Carry load-order rules between two collections and see what differs."
     },
     "update-collection-v2": {
       "name": "The Herald",
@@ -121,6 +121,14 @@
       "empty": "Nothing to unbind. Your new collection matches the main.",
       "noLinks": "{rg} has not saved the matches for this pair yet. Run {rg} first to log your links."
     },
+    "armor-clothing-cleaner": {
+      "name": "The Armory Ledger",
+      "emoji": "🛡️",
+      "function": "Armor & Clothing Cleaner",
+      "heroTitle": "The Armory Ledger",
+      "heroBody": "Every armor, clothing, and shield mod you have, grouped with its add-ons and the collections they came from.",
+      "cardDesc": "Review every tunic, shield, and armor family."
+    },
     "report-stats": {
       "name": "The Ledger",
       "emoji": "📊",
@@ -146,12 +154,12 @@
       "cardDesc": "Holds your previous setup beside the new one&mdash;exactly what was kept, added, or removed."
     },
     "report-rulesgen": {
-      "name": "The Scribe's Ledger",
+      "name": "The Archivist's Folio",
       "emoji": "📋",
-      "function": "Rules Generator Report",
-      "heroTitle": "The Scribe's Ledger",
-      "heroBody": "Even a Scribe keeps their own record of what's been copied and what's still waiting. See at a glance which mods already have their conflict rules transcribed correctly, and which ones still need a decision or a second look in Vortex&mdash;all without re-running the matching process itself.",
-      "cardDesc": "Which rules copied over cleanly, and which still need a look."
+      "function": "Alignment Report",
+      "heroTitle": "The Archivist's Folio",
+      "heroBody": "See which load-order rules carried across cleanly and which still need your decision in Vortex.",
+      "cardDesc": "Which rules carried over, and which need a look."
     },
     "report-workshop": {
       "name": "The Anvil's Mark",
@@ -263,8 +271,8 @@
       "emoji": "📜",
       "function": "Cleanup Duplicates",
       "heroTitle": "Arcane Concordance",
-      "heroBody": "Routine mod updates often leave older version records lingering in your dropdowns alongside the files you actually use. Arcane Concordance cross-references your active collections, separates true clutter from intentionally preserved variants, and cleanly reinstalls the surviving files so your loadout stays neat and dependable.",
-      "cardDesc": "Resolves cluttered mod version dropdowns into a single clean, reinstalled copy while protecting needed variants."
+      "heroBody": "Mod updates often leave extra copies and older versions lingering in your drop-downs beside the mods you actually use. Arcane Concordance checks your collections, flags any older versions still in use, and clears away the clutter you choose without touching your active mods.",
+      "cardDesc": "Clears extra copies and older versions from your mod drop-downs while keeping your active mods safe."
     },
     "save-cleaner": {
       "name": "Azura's Star",

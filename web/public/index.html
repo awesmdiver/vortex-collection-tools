@@ -248,8 +248,8 @@
     <div class="home-card-wrap" data-section="homeSectionMainTools">
       <button class="home-card" data-area="rules-generator" data-tool-id="rules-generator">
         <div class="home-card__icon" data-brand-slot="emoji">🔗</div>
-        <div class="home-card__name" data-brand-slot="name">Rules Generator</div>
-        <div class="home-card__desc" data-brand-slot="cardDesc">Carry over all the conflict rules you've already solved from an older collection to its new update.</div>
+        <div class="home-card__name" data-brand-slot="name">Align Collections</div>
+        <div class="home-card__desc" data-brand-slot="cardDesc">Carry your load-order rules to another collection and see what differs.</div>
         <div class="home-card__open">Open <span>→</span></div>
       </button>
       <button class="home-card__star" data-pin-key="rules-generator" title="Pin to top">☆</button>
@@ -271,6 +271,18 @@
         <div class="home-card__open">Open <span>→</span></div>
       </button>
       <button class="home-card__star" data-pin-key="removedfrommain" title="Pin to top">☆</button>
+    </div>
+    <div class="home-card-wrap" data-section="homeSectionMainTools">
+      <button class="home-card" data-area="armor-clothing-cleaner" data-tool-id="armor-clothing-cleaner">
+        <div class="home-card__icon" data-brand-slot="emoji">🛡️</div>
+        <div class="home-card__name-row">
+          <div class="home-card__name" data-brand-slot="name">Armor &amp; Clothing Cleaner</div>
+          <span class="badge badge--neutral">Beta</span>
+        </div>
+        <div class="home-card__desc" data-brand-slot="cardDesc">Browse every armor, clothing, and shield mod with its add-ons so you can trim your load order.</div>
+        <div class="home-card__open">Open <span>→</span></div>
+      </button>
+      <button class="home-card__star" data-pin-key="armorclothingcleaner" title="Pin to top">☆</button>
     </div>
     <!-- "Save Cleaner" is a placeholder name (design/mockup-save-cleaner.html's own explicit note) --
          a Gemini naming pass for the real name + both themed names is queued separately, per this
@@ -364,7 +376,7 @@
           <div class="home-card__name" data-brand-slot="name">Cleanup Duplicates</div>
           <span class="badge badge--neutral">Beta</span>
         </div>
-        <div class="home-card__desc" data-brand-slot="cardDesc">Clear duplicate mod versions from Vortex and cleanly reinstall the keepers back into your collections.</div>
+        <div class="home-card__desc" data-brand-slot="cardDesc">Remove extra copies and older mod versions from Vortex without touching the mods you use.</div>
         <div class="home-card__open">Open <span>→</span></div>
       </button>
       <button class="home-card__star" data-pin-key="duplicateversions" title="Pin to top">☆</button>
@@ -432,7 +444,7 @@
     <div class="home-card-wrap hidden" data-section="homeSectionReports">
       <button class="home-card" data-area="reports" data-sub="rulesgen" data-tool-id="report-rulesgen">
         <div class="home-card__icon" data-brand-slot="emoji">📋</div>
-        <div class="home-card__name" data-brand-slot="name">Rules Generator Report</div>
+        <div class="home-card__name" data-brand-slot="name">Alignment Report</div>
         <div class="home-card__desc" data-brand-slot="cardDesc">Check which mod rules were successfully copied over and which ones still need your call.</div>
         <div class="home-card__open">Open <span>→</span></div>
       </button>
@@ -1218,6 +1230,10 @@
         <button class="settings-rail__item" data-cat="scrub"><span class="settings-rail__icon" data-brand-slot="emoji">🧽</span><span data-brand-slot="name">Mod Scrub</span></button>
         <button class="settings-rail__pin" data-pin-key="scrub" title="Pin to top">☆</button>
       </div>
+      <div class="settings-rail__row" data-tool-id="armor-clothing-cleaner">
+        <button class="settings-rail__item" data-cat="armorclothing"><span class="settings-rail__icon" data-brand-slot="emoji">🛡️</span><span data-brand-slot="name">Armor &amp; Clothing Cleaner</span></button>
+        <button class="settings-rail__pin" data-pin-key="armorclothing" title="Pin to top">☆</button>
+      </div>
       <div class="settings-rail__row" data-tool-id="archive-finder">
         <button class="settings-rail__item" data-cat="archive"><span class="settings-rail__icon" data-brand-slot="emoji">📦</span><span data-brand-slot="name">Archive Finder</span></button>
         <button class="settings-rail__pin" data-pin-key="archive" title="Pin to top">☆</button>
@@ -1432,6 +1448,35 @@
     </div>
     </section>
 
+    <!-- Armor & Clothing Cleaner: its exclude list (lib/armor-clothing-exclude-store.js), the same shape as Mod
+         Scrub's lists above. No "add one by hand" field: the list is keyed by Vortex's mod id, which nobody types;
+         mods are added with the Exclude button on the tool's own list. -->
+    <section class="settings-pane" id="pane-armorclothing" data-tool-id="armor-clothing-cleaner">
+    <div class="settings-group">
+      <div class="settings-group__header">
+        <h2 data-brand-slot="name">Armor &amp; Clothing Cleaner</h2>
+        <p class="muted">Mods you exclude are left out of <span data-brand-slot="name">Armor &amp; Clothing Cleaner</span>'s list, as if they weren't installed.</p>
+      </div>
+
+      <p class="muted">Saved under your <a href="#" class="settings-jump-link" data-cat="general">App Data folder</a>, alongside every other tool's own saved data. Changes to excluded mods below take effect right away.</p>
+
+      <h3 class="settings-section-title badge badge--info">Excluded mods</h3>
+      <details id="settingsAccExcludedDetails">
+        <summary>Show excluded mods (<span id="settingsAccExcludedCount">0</span>)</summary>
+        <div class="field-group" style="margin: 8px 0;">
+          <label><input type="checkbox" id="settingsAccExcludedSelectAllInput"> Select all</label>
+        </div>
+        <ul id="settingsAccExcludedList" class="sync-result-list"></ul>
+        <p id="settingsAccExcludedEmpty" class="muted hidden">No mods excluded yet.</p>
+        <div class="view-actions">
+          <button id="settingsAccExcludedRemoveSelectedBtn" class="btn btn--ghost btn--small" disabled>Remove Selected</button>
+          <button id="settingsAccExcludedRemoveAllBtn" class="btn btn--ghost btn--small">Remove All</button>
+        </div>
+      </details>
+      <span id="settingsAccExcludedStatus" class="muted"></span>
+    </div>
+    </section>
+
     <!-- Archive Finder (folded in from the standalone "Archive File Finder" project 2026-07-28 --
          see TECHNICAL.md). Reuses the "Vortex downloads folder" (Paths & Backups) as its own scan
          folder -- no separate "scan folder" setting here, deliberately. -->
@@ -1545,6 +1590,16 @@
         <div class="path-input-row">
           <input id="settingsPgpatcherCfgDirInput" class="input input--wide" type="text" placeholder="e.g. D:\Games\Skyrim SE\PGPatcher\cfg" autocomplete="off">
           <button class="btn btn--ghost btn--small settings-browse-btn" data-target="settingsPgpatcherCfgDirInput">Browse&hellip;</button>
+        </div>
+      </div>
+
+      <h3 class="settings-section-title badge badge--info">PGLite Folder <span class="muted">(Optional)</span></h3>
+      <div class="field-group">
+        <label class="field-label" for="settingsPgliteDirInput">The folder where PGLite reads its files</label>
+        <p class="muted">Only needed for PGLite. It is usually <code>Data\SKSE\Plugins\PGLite</code> in your Skyrim folder, and your order is saved there as <code>modrules.json</code>.</p>
+        <div class="path-input-row">
+          <input id="settingsPgliteDirInput" class="input input--wide" type="text" placeholder="e.g. D:\Games\Skyrim SE\Data\SKSE\Plugins\PGLite" autocomplete="off">
+          <button class="btn btn--ghost btn--small settings-browse-btn" id="settingsPgliteBrowseBtn" data-target="settingsPgliteDirInput">Browse&hellip;</button>
         </div>
       </div>
 
@@ -2112,7 +2167,7 @@
     <button id="reports-sub-workthrough" class="btn btn--ghost btn--small" data-tool-id="report-workthrough"><span data-brand-slot="name">Work Through Report</span></button>
     <button id="reports-sub-updatecompare" class="btn btn--ghost btn--small" data-tool-id="report-updatecompare"><span data-brand-slot="name">Update Compare Report</span></button>
     <!-- Hidden from nav (2026-08-17), not deleted -- see the Home card's own comment above for why. -->
-    <button id="reports-sub-rulesgen" class="btn btn--ghost btn--small hidden" data-tool-id="report-rulesgen"><span data-brand-slot="name">Rules Generator Report</span></button>
+    <button id="reports-sub-rulesgen" class="btn btn--ghost btn--small hidden" data-tool-id="report-rulesgen"><span data-brand-slot="name">Alignment Report</span></button>
     <button id="reports-sub-workshop" class="btn btn--ghost btn--small" data-tool-id="report-workshop"><span data-brand-slot="name">Workshop Report</span></button>
     <button id="reports-sub-mergehistory" class="btn btn--ghost btn--small" data-tool-id="report-mergehistory"><span data-brand-slot="name">Merge History</span></button>
     <button id="reports-sub-mergeupdatereport" class="btn btn--ghost btn--small" data-tool-id="report-mergeupdatereport"><span data-brand-slot="name">Merge Update Status Report</span></button>
@@ -2207,7 +2262,7 @@
        intro banner pitches the value instead (see DESIGN.md's "Tool intro banner" section). -->
   <div class="tool-eyebrow"><a class="tool-eyebrow__home" href="#">Home</a><span class="tool-eyebrow__sep">›</span>Reports</div>
   <div class="tool-hero" data-tool-id="report-rulesgen">
-    <h2 class="tool-hero__title" data-brand-slot="heroTitle">📋 Check Your Rules Generator Progress</h2>
+    <h2 class="tool-hero__title" data-brand-slot="heroTitle">📋 Check Your Alignment Progress</h2>
     <p class="tool-hero__body" data-brand-slot="heroBody">See at a glance which mods already have their conflict rules copied over correctly, and which ones still need a decision or a second look in Vortex&mdash;all without re-running the matching process itself.</p>
   </div>
 
@@ -2245,7 +2300,7 @@
 
     <div id="rgReportExceptionsSection">
       <h2 class="settings-section-title badge badge--warning">Exceptions</h2>
-      <p class="muted">More than one mod in the original collection could be the real match for these &mdash; head to <span data-tool-id="rules-generator"><span data-brand-slot="name">Rules Generator</span></span> to pick the right one for each.</p>
+      <p class="muted">More than one mod in the original collection could be the real match for these &mdash; head to <span data-tool-id="rules-generator"><span data-brand-slot="name">Align Collections</span></span> to pick the right one for each.</p>
       <ul id="rgReportNeedsDecisionList" class="sync-result-list"></ul>
     </div>
 
@@ -2269,7 +2324,7 @@
       <div id="rgReportClearDoneInfo" class="callout callout--success hidden" style="margin-top:10px">
         <div class="callout__title">&#9989; Cleared</div>
         <p id="rgReportClearDoneText"></p>
-        <p class="muted">Head to <span data-tool-id="rules-generator"><span data-brand-slot="name">Rules Generator</span></span> and click <strong>Apply to Vortex</strong> again to copy the old collection's rules over fully.</p>
+        <p class="muted">Head to <span data-tool-id="rules-generator"><span data-brand-slot="name">Align Collections</span></span> and click <strong>Apply to Vortex</strong> again to copy the old collection's rules over fully.</p>
       </div>
 
       <!-- Skipped-disabled (2026-08-16) -- director's own real-world find: a real rule from the old
@@ -3675,7 +3730,7 @@
       <h2 class="tool-hero__title" data-brand-slot="heroTitle">♻️ Cleanup Duplicates</h2>
       <span class="badge badge--neutral">Beta</span>
     </div>
-    <p class="tool-hero__body" data-brand-slot="heroBody">Vortex often leaves behind duplicate mod versions in your dropdowns — some you meant to keep, others just leftover clutter. This tool sorts the keepers from the duplicates, removes the clutter, and cleanly reinstalls your chosen versions back into their collections with your saved installer choices.</p>
+    <p class="tool-hero__body" data-brand-slot="heroBody">Vortex can leave extra copies and older versions in a mod's version drop-down. This tool finds that clutter and removes what you choose, without touching the mod you are using.</p>
   </div>
 
   <div class="merge-stepper" id="dvcStepper"></div>
@@ -3695,7 +3750,7 @@
   <div id="dvcScreen1">
     <div class="callout callout--warning">
       <div class="callout__title">⚠️ Beta Feature</div>
-      <div class="callout__body">While this tool has been tested, edge cases may still pop up. Proceed with care—if anything looks off, you can always clean it up manually by removing duplicates directly in Vortex.</div>
+      <div class="callout__body">This tool is still new, so occasional issues may happen. Use with care—if anything looks wrong, you can still remove duplicate versions yourself in Vortex.</div>
     </div>
 
     <div id="dvcPickerLoading" class="loading-row"><span class="spinner"></span> Loading collections&hellip;</div>
@@ -3727,37 +3782,10 @@
     </div>
   </div>
 
-  <!-- SCREEN 2 -- review -->
+  <!-- SCREEN 2 -- review. The lists are drawn by duplicate-version-cleanup-app.js
+       (design/mockup-cleanup-duplicates-clear-rows.html). -->
   <div id="dvcScreen2" class="hidden">
-    <div class="callout callout--info">
-      <div class="callout__title">ℹ️ How cleanup works</div>
-      <div class="callout__body">Cleaning up a group fully removes every entry in it — the real install and any orphaned downloads — then downloads and reinstalls the file that should survive, replays any FOMOD choices you'd already made, and reassigns it back to every collection it belonged to. This is the only recipe confirmed to actually stick after a Vortex restart.</div>
-    </div>
-
-    <div class="section-title" id="dvcReviewTitle">0 duplicate groups found</div>
-
-    <div class="selection-bar">
-      <button class="link-btn" id="dvcSelectAllBtn">Select all</button>
-      <button class="link-btn" id="dvcInvertBtn">Invert selection</button>
-      <button class="link-btn" id="dvcClearBtn">Clear selection</button>
-      <span class="selection-bar__count" id="dvcSelCount">0 of 0 selected</span>
-    </div>
-
-    <p class="selection-legend">💡 Checked groups get cleaned up — the currently-installed file always survives; only the orphaned version(s) next to it get removed. ⚠ flagged versions are never touched by this action, checked or not — they need their own look before removing.</p>
-
-    <div class="plan-table-wrap">
-      <table class="plan-table" id="dvcGroupsTable">
-        <thead>
-          <tr>
-            <th style="width:34px"><input type="checkbox" id="dvcGroupsHeaderCb"></th>
-            <th>Mod</th>
-            <th>Version(s) to remove</th>
-            <th>Collections</th>
-          </tr>
-        </thead>
-        <tbody id="dvcGroupsTbody"></tbody>
-      </table>
-    </div>
+    <div id="dvcLists"></div>
 
     <!-- Sticky-bottom (2026-09-02) -- with 130 groups, these buttons used to sit after the whole
          table with no way to reach them without scrolling its full length. Reuses
@@ -3767,11 +3795,7 @@
          second copy of the buttons at the top. -->
     <div class="actions settings-save-bar">
       <button class="btn btn--ghost" id="dvcBackBtn">Back</button>
-      <!-- .btn--primary, not .btn--danger (2026-09-02, director's own direct call): this cleanup is
-           a remove-THEN-immediately-reinstall, not a permanent one-way removal like Safe Collection
-           Removal's "Remove collection" or Cycle Helper's "Revert" (which correctly keep
-           .btn--danger) -- the mod comes right back, so the danger-red severity signal is wrong here. -->
-      <button class="btn btn--primary" id="dvcCleanBtn">Clean up 0 mods →</button>
+      <button class="btn btn--primary" id="dvcRemoveBtn" disabled>Remove</button>
     </div>
   </div>
 
@@ -3791,19 +3815,7 @@
         <div class="callout__title" id="dvcCleanResultTitle"></div>
         <div class="callout__body" id="dvcCleanResultBody"></div>
       </div>
-      <!-- Deploy Mods -- NOT in the original mockup; added because registering a reinstalled mod with
-           Vortex doesn't actually link its files into Data/ until a real deploy runs (same
-           create->enable->rule-write->[deploy separately] shape Update Collection v2's own Added-mod
-           loop already uses -- see that file's own "no per-mod deploy in this loop" comment). Flagged
-           in the handoff. -->
-      <div class="callout callout--info" style="margin-top:10px">
-        <div class="callout__title">One more step</div>
-        <div class="callout__body">Reinstalled mods aren't linked into your game folder until you deploy. Do that now so they're actually active.</div>
-        <div class="view-actions" style="margin-top:10px">
-          <button class="btn btn--primary btn--small" id="dvcDeployBtn">Deploy Mods</button>
-          <span class="muted" id="dvcDeployStatus"></span>
-        </div>
-      </div>
+      <div id="dvcResultRows"></div>
       <div class="actions">
         <button class="btn btn--ghost" id="dvcDoneBtn">Scan again</button>
       </div>
@@ -4060,10 +4072,10 @@
 <main class="app-main" data-tool-id="rules-generator">
   <!-- No "<h1>Rules Generator</h1>" here -- the top nav tab already names the tool. This intro
        banner pitches the value instead (see DESIGN.md's "Tool intro banner" section). -->
-  <div class="tool-eyebrow"><a class="tool-eyebrow__home" href="#">Home</a><span class="tool-eyebrow__sep">›</span><span data-brand-slot="name">Rules Generator</span></div>
+  <div class="tool-eyebrow"><a class="tool-eyebrow__home" href="#">Home</a><span class="tool-eyebrow__sep">›</span><span data-brand-slot="name">Align Collections</span></div>
   <div class="tool-hero" data-tool-id="rules-generator">
-    <h2 class="tool-hero__title" data-brand-slot="heroTitle">🔗 Skip Re-Resolving Conflicts You Already Fixed</h2>
-    <p class="tool-hero__body" data-brand-slot="heroBody">Updated to a new collection? Chances are you already spent time getting load-order rules just right in the old one. This tool matches mods between both collections and copies those rules straight across, so you're not stuck resolving the exact same conflicts twice. Review every match below before applying anything to Vortex.</p>
+    <h2 class="tool-hero__title" data-brand-slot="heroTitle">🔗 Align Two Collections</h2>
+    <p class="tool-hero__body" data-brand-slot="heroBody">Carry your load-order rules into a second collection and see every mod that is only in one, or on a different version. Nothing changes in Vortex until you press Apply.</p>
   </div>
 
   <div class="collection-picker">
@@ -4152,13 +4164,19 @@
          own job) or once the user has made any Step 1 picks -- see rgAnalyze's own comment. -->
     <div id="rgAllClearBanner" class="callout callout--success hidden" style="margin-bottom: 20px;">
       <div class="callout__title">&#9989; All clear</div>
-      <p class="muted">These two collections already line up &mdash; nothing needs a decision and nothing needs to be copied over. You're all set!</p>
+      <p id="rgAllClearSame" class="muted">These two collections already line up &mdash; nothing needs a decision and nothing needs to be copied over. You're all set!</p>
+      <p id="rgAllClearDiffer" class="muted hidden">Nothing needs a decision and there are no rules to copy.</p>
     </div>
+
+    <!-- The two collections' mod lists side by side (design/mockup-rules-generator-differences.html). Drawn
+         only when they differ; advisory, never blocks Apply. Filled by rgRenderDiffBlock. -->
+    <div id="rgDiffBlock" class="rg-diff hidden"></div>
 
     <div class="summary-badges" id="rgSummaryBadges"></div>
 
     <div class="view-actions" style="margin-bottom: 20px;">
       <span id="rgApplyStatus" class="muted"></span>
+      <button id="rgFomodCheckBtn" class="btn btn--ghost">Check FOMODs</button>
       <button id="rgApplyBtn" class="btn btn--primary">Apply to Vortex</button>
     </div>
 
@@ -4172,6 +4190,22 @@
       <div class="callout__title">&#9989; Complete</div>
       <p id="rgApplyDoneText"></p>
     </div>
+
+    <!-- Match the FOMOD options after Apply (queue: rules-generator-match-the-fomod-options-after-apply-to-vortex).
+         The question card only shows when at least one matched mod's FOMOD options differ between the two
+         collections. The warning line below it keeps its height whether or not it has text, so nothing
+         under it ever moves when it appears or clears. -->
+    <div id="rgFomodCard" class="callout callout--info hidden" style="margin-bottom: 12px;">
+      <div class="callout__title" id="rgFomodCardTitle"></div>
+      <p id="rgFomodCardBody"></p>
+      <ul class="rg-fomod-list" id="rgFomodCardList"></ul>
+      <div class="rg-fomod-actions">
+        <span class="rg-fomod-note muted">You can stop at any time. Nothing changes until you finish the last mod.</span>
+        <button id="rgFomodNotNowBtn" type="button" class="btn btn--ghost btn--small">Not now</button>
+        <button id="rgFomodGoBtn" type="button" class="btn btn--primary btn--small">Yes, go through them</button>
+      </div>
+    </div>
+    <div id="rgFomodWarn" class="rg-fomod-warn" aria-live="polite"></div>
 
     <div id="rgReadySection">
       <div class="rg-section-header-row" id="rgReadySectionHeaderRow">
@@ -4197,7 +4231,8 @@
     </div>
 
     <!-- Back/Next footer (2026-08-25, see rgScreenRelCheck's own comment above for the decision this
-         implements) -- Back returns to Relationship check; Next moves on to Exceptions, ungated (same
+         implements) -- Back returns to Relationship check; Next moves on to Exceptions, hidden only while
+         All clear (see rgSetAllClear) and otherwise ungated (same
          "optional, run anytime" treatment Update Collection classic's own Compare step uses for its
          Next, since Exceptions has real content to preview independent of whether Apply to Vortex has
          been clicked yet). Apply to Vortex itself stays exactly where it already was, mid-content --
@@ -4652,6 +4687,30 @@
        collection made the old in-place version (everything stacked under a very long table) genuinely
        hard to find -- director's own live report. Stays step 2 ("Apply") on the stepper; only reached
        once ucv2HandleApplyEvent's own 'done' frame fires. -->
+  <!-- "Review and clean up", the step after Apply (design/mockup-update-collection-review-and-clean-up.html). Wired in
+       update-collection-v2-app.js; words in update-collection-v2-clean-up.js. -->
+  <div id="ucv2ScreenCleanUp" class="hidden">
+    <div class="screen-head">
+      <img class="screen-head__thumb hidden" id="ucv2CleanUpThumb" alt="">
+      <h1 style="font-size:19px" id="ucv2CleanUpTitle"></h1>
+    </div>
+    <div id="ucv2CleanUpWorking">
+      <div class="phase-indicator"><span class="spinner"></span><span id="ucv2CleanUpPhase"></span></div>
+      <div class="progress-bar-wrap"><div class="progress-bar" id="ucv2CleanUpBar" style="width:0"></div></div>
+      <ul id="ucv2CleanUpChecks" style="list-style:none;padding:0;margin:14px 0"></ul>
+      <!-- Its space is kept, so nothing moves when it appears. -->
+      <div class="row-actions"><button type="button" class="btn btn--ghost btn--small" id="ucv2CleanUpSkipBtn" style="visibility:hidden">Skip</button></div>
+    </div>
+    <div id="ucv2CleanUpWrong" class="hidden">
+      <p style="color:var(--warning)">⚠️ <span id="ucv2CleanUpHeadline"></span></p>
+      <div class="ucv2-continue-group" id="ucv2CleanUpList"></div>
+      <div class="row-actions" style="margin-top:14px">
+        <button type="button" class="btn btn--ghost btn--small" id="ucv2CleanUpContinueBtn">Continue anyway</button>
+        <button type="button" class="btn btn--primary btn--small" id="ucv2CleanUpRetryBtn">Try again</button>
+      </div>
+    </div>
+  </div>
+
   <div id="ucv2ScreenApplyResult" class="hidden">
     <div class="screen-head">
       <img class="screen-head__thumb hidden" id="ucv2ApplyResultThumb" alt="">
@@ -4950,7 +5009,7 @@
       <button class="btn btn--ghost hidden" id="rfmRetryBtn">Try again</button>
       <button class="btn btn--danger hidden" id="rfmDeleteBtn">Delete 0 mods</button>
       <button class="btn btn--primary hidden" id="rfmDoneBtn">Done</button>
-      <button class="btn btn--primary hidden" id="rfmOpenRgBtn">Open Rules Generator</button>
+      <button class="btn btn--primary hidden" id="rfmOpenRgBtn">Open Align Collections</button>
     </div>
   </div>
 
@@ -4964,6 +5023,64 @@
         <button id="rfmConfirmOkBtn" class="btn btn--danger">Delete</button>
       </div>
     </div>
+  </div>
+</main>
+</section>
+
+<!-- ============================================================ -->
+<!-- Armor & Clothing Cleaner (working name; the Skyrim theme name comes later) -- Step 1, the read-only list of -->
+<!-- armor, clothing and shield mod families. Reference mockup: design/mockup-armor-and-clothing.html, Version 5 -->
+<!-- ("Step 1" and "When nothing matches"). Page script: armor-clothing-cleaner-app.js; logic: lib/armor-clothing-cleaner.js. -->
+<!-- ============================================================ -->
+<section id="area-armor-clothing-cleaner" class="tool-area hidden">
+<main class="app-main" data-tool-id="armor-clothing-cleaner">
+  <div class="tool-eyebrow"><a class="tool-eyebrow__home" href="#">Home</a><span class="tool-eyebrow__sep">›</span><span data-brand-slot="name">Armor &amp; Clothing Cleaner</span></div>
+  <div class="tool-hero" data-tool-id="armor-clothing-cleaner">
+    <div class="tool-hero__title-row">
+      <h2 class="tool-hero__title" data-brand-slot="heroTitle">🛡️ Armor &amp; Clothing Cleaner</h2>
+      <span class="badge badge--neutral">Beta</span>
+    </div>
+    <p class="tool-hero__body" data-brand-slot="heroBody">Every armor, clothing, and shield mod you have, grouped with its add-ons and the collections they came from.</p>
+  </div>
+
+  <div class="callout callout--warning">
+    <div class="callout__title">⚠️ Beta Feature</div>
+    <div class="callout__body">The family grouping is still being tuned. Check the list before you rely on it, and report anything that looks wrong.</div>
+  </div>
+
+  <div id="accCriticalError" class="callout callout--critical hidden"></div>
+  <!-- The Bridge is too old to read Vortex's mod categories (GET /categories, 0.35.0). A page-level banner. -->
+  <div id="accBridgeOutdated" class="callout callout--warning hidden"></div>
+
+  <!-- Real progress while the plugins are read (DESIGN.md's progress rule), above everything else. -->
+  <div id="accProgress" class="hidden" style="margin-bottom:20px">
+    <div class="progress-bar-wrap"><div id="accProgressBar" class="progress-bar"></div></div>
+    <p class="muted" id="accProgressText"></p>
+  </div>
+
+  <div id="accContent" class="hidden">
+    <div id="accSlots" class="settings-group acc-card acc-slots hidden"></div>
+
+    <div class="settings-group acc-card">
+      <div class="acc-filter-row"><span class="acc-flab">Type</span><span id="accFilterType" class="acc-badges"></span>
+        <span class="acc-flab acc-flab--gap">Plugin files</span><span id="accFilterExt" class="acc-badges"></span></div>
+      <div class="acc-filter-row"><span class="acc-flab">Collections</span><span id="accFilterColl" class="acc-badges"></span></div>
+      <div class="acc-filter-row"><span class="acc-flab">Collection count</span><span id="accFilterReach" class="acc-badges"></span></div>
+      <div class="acc-search-row">
+        <input id="accSearch" class="input acc-search" type="search" placeholder="Search mods, plugin files, or collections" autocomplete="off">
+        <select id="accSort" class="select acc-sort"><option value="name">Sort: Name, A–Z</option></select>
+        <a href="#" id="accClearFilters" class="acc-link">Clear filters</a>
+      </div>
+    </div>
+
+    <div class="acc-listbar">
+      <strong>Mod families</strong><span class="muted" id="accShowing"></span>
+      <span class="acc-sp"></span>
+      <a href="#" id="accExpandAll" class="acc-link">Expand all</a><a href="#" id="accCollapseAll" class="acc-link">Collapse all</a>
+    </div>
+    <!-- Only when the player has excluded mods; the link opens this tool's list in Settings. -->
+    <div id="accExcluded" class="acc-excluded muted hidden"><span id="accExcludedText"></span> · <a href="#" id="accExcludedLink" class="acc-link">Manage in Settings</a></div>
+    <div id="accList"></div>
   </div>
 </main>
 </section>
@@ -5439,18 +5556,31 @@
 <main class="app-main" data-tool-id="pgpatcher">
   <div class="tool-eyebrow"><a class="tool-eyebrow__home" href="#">Home</a><span class="tool-eyebrow__sep">›</span><span data-brand-slot="name">PGPatcher Load Order</span></div>
   <div class="tool-hero" data-tool-id="pgpatcher">
-    <h2 class="tool-hero__title" data-brand-slot="heroTitle">⚔️ PGPatcher Load Order Editor</h2>
+    <div class="tool-hero__title-row pgp-title-row">
+      <h2 class="tool-hero__title" data-brand-slot="heroTitle">⚔️ PGPatcher Load Order Editor</h2>
+      <span class="pgp-mode-label hidden" id="pgpatcherModeLabel">PGLite</span>
+    </div>
     <p class="tool-hero__body" data-brand-slot="heroBody">Drag to reorder, click (or shift/ctrl-click) to select several at once and move them together, or just sort A&ndash;Z and fine-tune from there &mdash; a real replacement for PGPatcher's own bare-bones ordering screen.</p>
   </div>
 
   <div id="pgpatcherNotConfigured" class="callout callout--warning hidden">
     <div class="callout__title">Not set up yet</div>
-    <p>Set your Skyrim Data folder and PGPatcher cfg folder under <a href="#" id="pgpatcherGoToSettings">Settings</a> first.</p>
+    <p>Set your Skyrim Data folder and <span id="pgpatcherNotConfiguredFolder">PGPatcher cfg folder</span> under <a href="#" id="pgpatcherGoToSettings">Settings</a> first.</p>
   </div>
   <div id="pgpatcherError" class="callout callout--critical hidden"></div>
 
   <!-- Idle -- landing state before the (slow, real) first load kicks off. -->
   <div id="pgpatcherIdle" class="hidden" data-tool-id="pgpatcher">
+    <div class="pgp-choices" role="group" aria-label="PGPatcher or PGLite">
+      <button type="button" class="pgp-choice" id="pgpatcherModePgpatcherBtn" aria-pressed="true">
+        <strong>PGPatcher</strong>
+        <span>Sort your mods, then build the patched files with PGPatcher.</span>
+      </button>
+      <button type="button" class="pgp-choice" id="pgpatcherModePgliteBtn" aria-pressed="false">
+        <strong>PGLite</strong>
+        <span>Sort your mods and save the order. PGLite patches in the game.</span>
+      </button>
+    </div>
     <button class="btn btn--primary" id="pgpatcherLoadBtn">Start</button>
     <p class="muted" data-brand-slot="landingHint">Reads mod data straight from PGPatcher &mdash; can take a few minutes on a large mod list.</p>
     <p class="pgp-idle__credits">
@@ -6136,9 +6266,11 @@
 <script src="update-collection-v2-apply-pills.js"></script>
 <script src="update-collection-v2-apply-rows.js"></script>
 <script src="update-collection-v2-before-deploy.js"></script>
+<script src="update-collection-v2-clean-up.js"></script>
 <script src="update-collection-v2-app.js"></script>
 <script src="remove-collection-app.js"></script>
 <script src="removed-from-main-app.js"></script>
+<script src="armor-clothing-cleaner-app.js"></script>
 <script src="mod-exceptions-report-app.js"></script>
 <script src="book-app.js"></script>
 <script src="pgpatcher-app.js"></script>
